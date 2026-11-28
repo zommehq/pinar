@@ -826,7 +826,7 @@ async function readPreferences(request: Request, env: CloudEnv) {
     ok: true,
     ...(await readOwnerDeliveryPreferences(env, principal.id)),
     autoCaptureDestinationAvailable: await cloudAutoCaptureDestinationAvailable(env, principal),
-  });
+  }, 200, { "Cache-Control": "private, no-store" });
 }
 
 async function updatePreferences(request: Request, env: CloudEnv) {
@@ -6932,7 +6932,9 @@ async function publishLoopMetrics(request: Request, env: CloudEnv) {
 async function queryLoopMetrics(request: Request, env: CloudEnv) {
   const principal = await resolvePrincipal(request, env);
   if (!principal) return json({ error: "Unauthorized" }, 401);
-  return json({ events: await listOwnedLoopMetrics(env, principal), ok: true });
+  return json({ events: await listOwnedLoopMetrics(env, principal), ok: true }, 200, {
+    "Cache-Control": "private, no-store",
+  });
 }
 
 async function sessionApiPayload(env: CloudEnv, session: Session) {
@@ -9437,7 +9439,11 @@ export async function handleCloudApiRequest(request: Request, env: CloudEnv, run
       decodeURIComponent(path.slice("/api/public/projects/".length)),
       shareToken,
     );
-    return project ? json({ ok: true, project }) : json({ error: "Not found" }, 404);
+    // PIN-139: like every other token route, the public project JSON is
+    // authorized per caller; no shared cache may keep either answer.
+    return project
+      ? json({ ok: true, project }, 200, { "Cache-Control": "private, no-store" })
+      : json({ error: "Not found" }, 404, { "Cache-Control": "private, no-store" });
   }
   if (method === "GET" && path.startsWith("/api/public/collections/")) {
     const url = new URL(request.url);
@@ -9447,7 +9453,10 @@ export async function handleCloudApiRequest(request: Request, env: CloudEnv, run
       decodeURIComponent(path.slice("/api/public/collections/".length)),
       shareToken,
     );
-    return collection ? json({ collection, ok: true }) : json({ error: "Not found" }, 404);
+    // PIN-139: same as the public project answer.
+    return collection
+      ? json({ collection, ok: true }, 200, { "Cache-Control": "private, no-store" })
+      : json({ error: "Not found" }, 404, { "Cache-Control": "private, no-store" });
   }
   if (method === "GET" && path === "/api/project-tree") {
     const principal = await resolvePrincipal(request, env);
@@ -9459,7 +9468,7 @@ export async function handleCloudApiRequest(request: Request, env: CloudEnv, run
   if (method === "GET" && path === "/api/projects") {
     const principal = await resolvePrincipal(request, env);
     return principal
-      ? json({ ok: true, projects: await listProjects(env, principal) })
+      ? json({ ok: true, projects: await listProjects(env, principal) }, 200, { "Cache-Control": "private, no-store" })
       : json({ error: "Unauthorized" }, 401);
   }
   if (method === "POST" && path === "/api/projects") {
@@ -9490,7 +9499,9 @@ export async function handleCloudApiRequest(request: Request, env: CloudEnv, run
     const principal = await resolvePrincipal(request, env);
     if (!principal) return json({ error: "Unauthorized" }, 401);
     const projectId = decodeURIComponent(projectCollectionsMatch[1]);
-    return json({ collections: await listCollections(env, principal, projectId), ok: true });
+    return json({ collections: await listCollections(env, principal, projectId), ok: true }, 200, {
+      "Cache-Control": "private, no-store",
+    });
   }
   if (projectCollectionsMatch && method === "POST") {
     const principal = await resolvePrincipal(request, env);
@@ -9637,7 +9648,7 @@ export async function handleCloudApiRequest(request: Request, env: CloudEnv, run
       return json({ error: "Collection not found" }, 404);
     }
     const sessions = await listCollectionSessions(env, principal, collectionId);
-    return json({ collection: { ...collection, sessions }, ok: true });
+    return json({ collection: { ...collection, sessions }, ok: true }, 200, { "Cache-Control": "private, no-store" });
   }
   if (collectionMatch && method === "PATCH") {
     const principal = await resolvePrincipal(request, env);
@@ -9869,7 +9880,7 @@ export async function handleCloudApiRequest(request: Request, env: CloudEnv, run
     const principal = await resolvePrincipal(request, env);
     if (!principal) return json({ error: "Unauthorized" }, 401);
     const tokens = await listShareTokens(env, principal.id);
-    return json({ ok: true, tokens });
+    return json({ ok: true, tokens }, 200, { "Cache-Control": "private, no-store" });
   }
   return json({ error: "Not found" }, 404);
 }
@@ -9912,15 +9923,20 @@ export async function handleCloudPublicRequest(request: Request, env: CloudEnv) 
   const shareToken = url.searchParams.get("token") || undefined;
   
   if (request.method === "GET" && url.pathname.startsWith("/shots/")) {
+    // PIN-139: a not-found shot must never be stored by a browser or the CDN.
+    // The zone adds a Browser Cache TTL to answers without `Cache-Control`
+    // (production answered 404 with `max-age=14400`), so a visitor kept a
+    // missing shot for hours after it was uploaded or shared. Every 404 of
+    // this route states `no-store` for itself.
     const filename = decodeURIComponent(url.pathname.slice("/shots/".length));
-    if (!filename.endsWith(".png")) return text("Not found", 404);
+    if (!filename.endsWith(".png")) return text("Not found", 404, { "Cache-Control": "no-store" });
     const id = filename.slice(0, -".png".length);
     const access = await readAccessForRequest(request, env);
     if (access.response) return access.response;
     const principal = access.principal;
-    if (access.explicitAgentKey && !access.agentKey) return text("Not found", 404);
+    if (access.explicitAgentKey && !access.agentKey) return text("Not found", 404, { "Cache-Control": "no-store" });
     if (access.agentKey && !await agentKeyAllowsRead(env, access.agentKey, "session", id)) {
-      return text("Not found", 404);
+      return text("Not found", 404, { "Cache-Control": "no-store" });
     }
     const accessible = principal ? await findAccessibleSession(env, principal, id) : null;
 
@@ -9928,18 +9944,18 @@ export async function handleCloudPublicRequest(request: Request, env: CloudEnv) 
       ? await findPublicSessionShare(env, id, shareToken)
       : null;
     if (!accessible && !publicSessionShare) {
-      return text("Not found", 404);
+      return text("Not found", 404, { "Cache-Control": "no-store" });
     }
     // PIN-137: an authorized row is not yet an owner. `shots/<X>.png` belongs
     // to session `X` alone, so the row the caller reached must carry its own
     // id as its shot; a legacy row whose shot reference names another session
     // reads as having no screenshot, and the bucket is never read for it.
     const storedShotId = accessible ? accessible.shotId : String(publicSessionShare?.row.shot_id || "");
-    if (storedShotId !== id) return text("Not found", 404);
+    if (storedShotId !== id) return text("Not found", 404, { "Cache-Control": "no-store" });
 
     const key = shotObjectKey(id);
     const object = env.PINAR_BUCKET ? await env.PINAR_BUCKET.get(key) : null;
-    if (!object) return json({ error: "shot not found" }, 404);
+    if (!object) return json({ error: "shot not found" }, 404, { "Cache-Control": "no-store" });
     const headers = corsHeaders({
       // F5 (PIN-137): the answer is authorized by a cookie, an agent key or a
       // revocable share token, so no shared cache may hold it — a cached copy
