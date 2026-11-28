@@ -57,8 +57,13 @@ import {
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const installPs1 = join(repoRoot, "install.ps1");
 
-const pwshInfo = spawnSync("pwsh", ["-NoProfile", "-Command", "$true"], { encoding: "utf8" });
-const hasPwsh = pwshInfo.status === 0;
+// The executed cases prove the Windows installer on Windows: .NET on Linux and
+// macOS writes Unix external attributes into the fixture zips and handles
+// newline-bearing env vars differently, so a pwsh on those hosts cannot build
+// the hostile fixtures the cases assert on. They run only on win32.
+const isWindows = process.platform === "win32";
+const pwshInfo = isWindows ? spawnSync("pwsh", ["-NoProfile", "-Command", "$true"], { encoding: "utf8" }) : null;
+const hasPwsh = pwshInfo?.status === 0;
 
 const requirePwsh =
   (process.env.PINAR_REQUIRE_PWSH ?? "").trim() === "1" ||
@@ -73,13 +78,13 @@ if (!hasPwsh) {
   if (requirePwsh) {
     test("install.ps1 native execution required but pwsh is missing", () => {
       throw new Error(
-        `PINAR_REQUIRE_PWSH=${JSON.stringify(process.env.PINAR_REQUIRE_PWSH)} but pwsh is not installed on this host — the ${PS_EXEC_CASES} executed install.ps1 cases cannot run here. This job must run on the native Windows runner.`,
+        `PINAR_REQUIRE_PWSH=${JSON.stringify(process.env.PINAR_REQUIRE_PWSH)} but this host is ${isWindows ? "missing pwsh" : `not Windows (${process.platform})`} — the ${PS_EXEC_CASES} executed install.ps1 cases cannot run here. This job must run on the native Windows runner.`,
       );
     });
   } else {
     test("install.ps1 native execution skipped (explicit)", () => {
       console.log(
-        `SKIP: pwsh is not installed on this host — ${PS_EXEC_CASES} executed install.ps1 cases skipped, no mocked-pass; static source assertions still run. Native Windows proof stays on the Windows CI runner; the CI job sets PINAR_REQUIRE_PWSH=1 to turn this into a failure.`,
+        `SKIP: ${isWindows ? "pwsh is not installed on this host" : `not Windows (${process.platform})`} — ${PS_EXEC_CASES} executed install.ps1 cases skipped, no mocked-pass; static source assertions still run. Native Windows proof stays on the Windows CI runner; the CI job sets PINAR_REQUIRE_PWSH=1 to turn this into a failure.`,
       );
     });
   }
