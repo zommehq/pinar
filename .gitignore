@@ -1,0 +1,46 @@
+node_modules/
+.hutch/
+.DS_Store
+dist/
+src/web-assets.generated.mjs
+coverage/
+.tmp/
+.env.local
+.dev.vars*
+.wrangler/
+test-results/
+.herdr-agents/
+.soho/
+
+# Agent and editor configuration is local to each contributor.
+.agents/
+.cursor/
+.codex/
+.grok/
+.pi/
+.omp/
+.claude/
+
+# Private process docs and generated artifacts are not part of the public tree.
+e2e/usability/
+e2e/coverage/
+e2e/personas/
+planning/
+PR.md
+output/
+playwright-report/
+pinar.fig
+apps/server/scripts/prd/README.md
+apps/server/scripts/prd/*.hcl
+docs/plans/
+
+*.png
+!extension/icons/*.png
+extension/*.zip
+!apps/tray/**/*.png
+!docs/images/**/*.png
+
+# generated legal assembly outputs (staged by the build-wiring phase;
+# the tracked legal sources live at EULA.md and licenses/ and stay tracked)
+apps/server/public/licenses/
+extension/licenses/

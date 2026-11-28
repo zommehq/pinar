@@ -1,0 +1,65 @@
+{
+  "schema": "pinar/source-archives/1",
+  "statement": "Pinned public upstream sources for the Pinar corresponding-source archives. This file is data for scripts/source-archives.mjs: exact commits, pinned HTTPS origins, expected archive digests, and required archive members. The script owns all fetch and archive logic; this file can never select another repository, origin, or command. The Pinar repository is never an input to this recipe.",
+  "sources": [
+    {
+      "component": "bun",
+      "repo": "oven-sh/bun",
+      "commit": "34cbb9a40b4bd1bd767d134a7065e66c2432a676",
+      "fetch": {
+        "url": "https://codeload.github.com/oven-sh/bun/tar.gz/34cbb9a40b4bd1bd767d134a7065e66c2432a676",
+        "expectedSha256": "d44cad3fc8a3ab2e59308af42b022d2401b3425b98ffde535bfc02387dac4771",
+        "expectedBytes": 64069192
+      },
+      "archive": "pinar-source-bun.tar.gz",
+      "requiredMembers": ["LICENSE.md", "package.json"],
+      "license": {
+        "classification": "MIT",
+        "note": "Per the LICENSE.md at the pinned commit: Bun itself is MIT-licensed. The same file documents that Bun statically links JavaScriptCore/WebKit (LGPL-2) and lists the licenses of the libraries Bun statically links."
+      }
+    },
+    {
+      "component": "tinycc",
+      "repo": "oven-sh/tinycc",
+      "commit": "05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
+      "fetch": {
+        "url": "https://codeload.github.com/oven-sh/tinycc/tar.gz/05f0fafaa3be31e31d7b4b5c17dc60f62c991171",
+        "expectedSha256": "50750680312923a59fdd36ae41f7091d8e35e51909d0e0b25b0b33ea9534bc08",
+        "expectedBytes": 1036641
+      },
+      "archive": "pinar-source-tinycc.tar.gz",
+      "requiredMembers": ["COPYING", "RELICENSING", "tcc.c"],
+      "license": {
+        "classification": "MIT-style relicensing, with original GNU terms for the non-relicensed file",
+        "note": "The RELICENSING record at the pinned commit lists author agreement to MIT-style terms; one author did not agree for arm-gen.c, which keeps its original GNU license. The archive's COPYING carries the GNU Lesser General Public License text."
+      }
+    },
+    {
+      "component": "webkit",
+      "repo": "oven-sh/WebKit",
+      "commit": "0f966e81b78c84bb23213e391bc679c4ef83e56b",
+      "tree": "e9590edf1ab6c32e20f83b70daec7314e0bfe261",
+      "origin": "https://github.com/oven-sh/WebKit.git",
+      "archive": "pinar-source-webkit.tar.gz",
+      "excludedTopLevel": ["JSTests", "LayoutTests", "ManualTests", "PerformanceTests", "WebDriverTests", "Websites"],
+      "requiredMembers": [
+        "CMakeLists.txt",
+        "Makefile",
+        "release.sh",
+        "Configurations",
+        "Source",
+        "Source/JavaScriptCore",
+        "Source/WebKit",
+        "Tools",
+        "icu",
+        "metadata",
+        "resources",
+        "scripts"
+      ],
+      "license": {
+        "classification": "Mixed per-file notices at the pinned commit (BSD and GNU LGPL-2-or-later headers)",
+        "note": "No single license file governs the tree: each file keeps its upstream copyright header as of the pinned commit (BSD notices across much of WebKit; GNU LGPL-2-or-later headers on the JavaScriptCore files of this fork). The original notices are preserved verbatim inside the archive and prevail over any Pinar document."
+      }
+    }
+  ]
+}

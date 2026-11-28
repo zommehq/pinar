@@ -1,0 +1,19 @@
+name: Install pinned GitHub CLI
+description: Install a checksum-verified Linux amd64 GitHub CLI without root
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        version=2.65.0
+        archive="gh_${version}_linux_amd64.tar.gz"
+        base="https://github.com/cli/cli/releases/download/v${version}"
+        dest="$(mktemp -d "$RUNNER_TEMP/pinar-gh.XXXXXX")"
+        cd "$dest"
+        curl -fsSL "$base/$archive" -o "$archive"
+        curl -fsSL "$base/gh_${version}_checksums.txt" -o checksums.txt
+        awk -v file="$archive" '$2 == file { print; found = 1 } END { if (!found) exit 1 }' checksums.txt > selected-checksum.txt
+        sha256sum --check selected-checksum.txt
+        tar -xzf "$archive"
+        echo "$dest/gh_${version}_linux_amd64/bin" >> "$GITHUB_PATH"

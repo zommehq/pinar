@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "bun", "vite/client", "@tanstack/react-start"]
+  },
+  "include": [
+    "**/*.ts",
+    "../../.wrangler/types/prd-runtime.d.ts",
+    "../../src/vite-env.d.ts",
+    "../../src/types/bun-sqlite.d.ts"
+  ]
+}

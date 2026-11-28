@@ -1,0 +1,25 @@
+{
+  "name": "@pinar/shared",
+  "version": "0.1.1",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types/index.ts",
+    "./project-icons": "./src/project-icons/index.ts",
+    "./i18n": "./src/i18n/index.ts",
+    "./format": "./src/format/index.ts",
+    "./visual-context": "./src/visual-context/index.ts",
+    "./locators": "./src/locators/index.ts",
+    "./privacy": "./src/privacy/index.ts",
+    "./handoff": "./src/handoff/index.ts",
+    "./agent-results": "./src/agent-results/index.ts",
+    "./pin-review": "./src/pin-review/index.ts",
+    "./loop-metrics": "./src/loop-metrics/index.ts",
+    "./design-tokens": "./src/design-tokens/index.ts"
+  },
+  "dependencies": {
+    "@iconify-json/lucide": "^1.2.123"
+  }
+}

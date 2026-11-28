@@ -1,0 +1,121 @@
+name: CI
+
+# Typecheck and the unit suites on every pull request and on main. The runner
+# label comes from repository variables with GitHub-hosted defaults.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck and tests
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The release content tests compare the docs with the version tags.
+          fetch-depth: 0
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # apps/cli tests import TypeScript, which needs Node's type stripping.
+          node-version: 24
+      - name: Install archive tools
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends unzip zip zstd
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Hutch
+        uses: ./.github/actions/setup-hutch
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Typecheck production tools
+        run: bun run typecheck:prd
+      # The tray tsconfig extends .hutch/devkit, which Hutch generates.
+      - name: Prepare the tray devkit
+        working-directory: apps/tray
+        run: hutch electrobun prepare
+      - name: Typecheck the tray
+        run: bun run typecheck:tray
+      - name: Run the test suites
+        run: bun run test
+      - name: Build the native Linux helper
+        run: bun run build:bin -- pinar-linux-x64
+      - name: Prepare the shared helper smoke
+        id: helper-smoke
+        run: |
+          set -euo pipefail
+          script="$(mktemp "$RUNNER_TEMP/pinar-helper-smoke.XXXXXX.py")"
+          PINAR_SMOKE_SCRIPT="$script" bun -e '
+            const workflow = Bun.YAML.parse(await Bun.file(".github/workflows/release-app.yml").text());
+            const run = workflow.jobs.linux.steps.find(step => step.run?.includes("PINAR_SMOKE")).run;
+            const marker = run.indexOf("PINAR_SMOKE");
+            const start = run.indexOf("\n", marker) + 1;
+            const end = run.lastIndexOf("\nPINAR_SMOKE");
+            if (marker < 0 || start <= 0 || end <= start) throw new Error("Missing release helper supervisor");
+            await Bun.write(process.env.PINAR_SMOKE_SCRIPT, run.slice(start, end));
+          '
+          printf 'path=%s\n' "$script" >> "$GITHUB_OUTPUT"
+      - name: Smoke the native Linux helper
+        env:
+          PINAR_SMOKE_SCRIPT: ${{ steps.helper-smoke.outputs.path }}
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d "$RUNNER_TEMP/pinar-helper-home.XXXXXX")"
+          trap 'rm -rf "$fixture"' EXIT
+          version="$(bun -p 'require("./package.json").version')"
+          test "$(./dist/bin/pinar-linux-x64 --version)" = "pinar $version"
+          python3 "$PINAR_SMOKE_SCRIPT" smoke ./dist/bin/pinar-linux-x64 "$fixture" "$version" 18600 50
+      - name: Remove the emitted helper smoke
+        if: always()
+        env:
+          PINAR_SMOKE_SCRIPT: ${{ steps.helper-smoke.outputs.path }}
+        run: |
+          if [ -n "$PINAR_SMOKE_SCRIPT" ]; then rm -f -- "$PINAR_SMOKE_SCRIPT"; fi
+
+  windows-installer:
+    name: Native installer contracts (Windows)
+    # Set WINDOWS_RUNNER=off to skip this job instead of queuing it. The
+    # comparison ignores case, so OFF also skips it; unset or any other value
+    # runs it.
+    if: ${{ vars.WINDOWS_RUNNER != 'off' }}
+    runs-on: ${{ vars.CI_RUNNER_WINDOWS || 'windows-latest' }}
+    timeout-minutes: 15
+    env:
+      PINAR_REQUIRE_PWSH: "1"
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Run the native PowerShell fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Get-Command pwsh -ErrorAction Stop | Out-Null
+          bun test --timeout 60000 scripts/install-powershell.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

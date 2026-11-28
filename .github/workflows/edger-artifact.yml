@@ -1,0 +1,76 @@
+name: EdgeR Artifact
+
+# Builds the server's EdgeR artifact (apps/server/dist/pinar-edger.zip) and
+# runs it under Deno. It installs nothing on EdgeR, and the build, the Deno
+# smoke and every pull request run read no secret: installing there stays a
+# manual, authorized step (apps/server/scripts/edger-install.ts).
+# Product tags (v1.2.3, v1.2.3-rc.1) keep the zip in the private R2 bucket
+# zomme-pinar-release-prd (pinar/production/90d/edger/<tag>.zip, expired and
+# locked for 90 days), not as an Actions artifact: the zommehq org's Actions
+# storage quota is shared. Only that tag step reads the R2 writer secrets; pull
+# requests read none. The production install builds from the tag checkout and
+# does not need this copy. Extension tags (ext-v*) never run this workflow.
+
+on:
+  pull_request:
+    paths:
+      - "apps/server/**"
+      - "packages/**"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/edger-artifact.yml"
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edger-artifact-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  artifact:
+    name: Build and smoke the EdgeR artifact
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # build-edger runs Vite under Node; set it up explicitly.
+          node-version: 24
+      - name: Set up Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          # EdgeR runs workers on the latest denoland/deno image.
+          deno-version: v2.x
+      - name: Install archive tools
+        # build-edger packs the artifact with zip; install it explicitly.
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zip
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the EdgeR artifact
+        working-directory: apps/server
+        run: bun run build:edger
+      - name: Run the artifact under Deno
+        working-directory: apps/server
+        run: bun run smoke:edger
+      - name: Keep the zip of a product tag in R2
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 1427e570ac9806fcc2626c20e0d38b3d
+          PINAR_RELEASE_R2_BUCKET: zomme-pinar-release-prd
+          PINAR_RELEASE_R2_ACCESS_KEY_ID: ${{ secrets.PINAR_RELEASE_R2_WRITE_ACCESS_KEY_ID }}
+          PINAR_RELEASE_R2_SECRET_ACCESS_KEY: ${{ secrets.PINAR_RELEASE_R2_WRITE_SECRET_ACCESS_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: bun scripts/store-edger-artifact-r2.mjs --tag "$RELEASE_TAG" --file apps/server/dist/pinar-edger.zip

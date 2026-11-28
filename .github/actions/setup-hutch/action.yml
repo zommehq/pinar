@@ -1,0 +1,207 @@
+name: Install pinned, checksum-verified Hutch
+description: >-
+  Download the pinned Hutch installer and manifest, verify their SHA-256 against
+  the digests committed in this action, verify the release archive the installer
+  would fetch (same URL the installer downloads, checked against the committed
+  manifest's SHA-256 and size), then serve the verified manifest and archive from
+  a loopback server and run the pinned installer against that loopback copy.
+  Nothing executed in the caller comes from a network response this step did not
+  verify. The step carries no secrets. Bump the version and its digests together.
+runs:
+  using: composite
+  steps:
+    - name: Install Hutch (POSIX)
+      if: ${{ runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=0.28.1
+        installer_url="https://hutch.blackboard.sh/hutch/install.sh"
+        installer_sha256="ac0ad498dfb09d2bc80fc9a6a0254c183cd0f125c83dce32defff65a1cf793e7"
+        manifest_url="https://hutch.blackboard.sh/hutch/releases/${version}/manifest.json"
+        manifest_sha256="fa4c2026912598dfcfb9a90679a4332b9c7e4acf280aad4b0b9cf277c10173b9"
+        tmp="$(mktemp -d "$RUNNER_TEMP/pinar-hutch.XXXXXX")"
+        cd "$tmp"
+        curl -fsSL "$installer_url" -o hutch-install.sh
+        echo "$installer_sha256  hutch-install.sh" | sha256sum --check -
+        curl -fsSL "$manifest_url" -o hutch-manifest.json
+        echo "$manifest_sha256  hutch-manifest.json" | sha256sum --check -
+        case "$(uname -s)-$(uname -m)" in
+          Darwin-arm64|Darwin-aarch64) platform="macos-arm64" ;;
+          Darwin-x86_64|Darwin-amd64) platform="macos-x64" ;;
+          Linux-x86_64|Linux-amd64) platform="linux-x64" ;;
+          Linux-arm64|Linux-aarch64) platform="linux-arm64" ;;
+          *) echo "setup-hutch: unsupported platform: $(uname -s) $(uname -m)" >&2; exit 1 ;;
+        esac
+        platform_field() {
+          key="$1"
+          awk -v platform="\"$platform\"" -v key="\"$key\"" '
+            index($0, platform) { in_platform = 1; next }
+            in_platform && index($0, key) {
+              line = $0
+              sub(/^[^:]*:[[:space:]]*/, "", line)
+              gsub(/[",[:space:]]/, "", line)
+              print line
+              exit
+            }
+          ' hutch-manifest.json
+        }
+        archive_url="$(platform_field url)"
+        archive_sha256="$(platform_field sha256)"
+        archive_size="$(platform_field size)"
+        if [[ -z "$archive_url" || -z "$archive_sha256" || -z "$archive_size" ]]; then
+          echo "setup-hutch: release manifest is incomplete for $platform" >&2
+          exit 1
+        fi
+        curl -fsSL "$archive_url" -o hutch.tar.gz
+        echo "$archive_sha256  hutch.tar.gz" | sha256sum --check -
+        actual_size="$(wc -c < hutch.tar.gz | tr -d '[:space:]')"
+        if [[ "$actual_size" != "$archive_size" ]]; then
+          echo "setup-hutch: archive size mismatch" >&2
+          exit 1
+        fi
+
+        # Nothing the installer or its bootstrap fetches may come from the
+        # network after verification: serve the verified manifest and archive
+        # from a loopback server and point the installer at it. If the
+        # prerequisite is missing, fail loudly instead of falling back.
+        if ! python3_bin="$(command -v python3)"; then
+          echo "setup-hutch: python3 is required to serve the verified files locally; refusing to fall back to the network" >&2
+          exit 1
+        fi
+        port="$("$python3_bin" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+        new_archive_url="http://127.0.0.1:${port}/hutch/releases/${version}/hutch.tar.gz"
+        srv="$tmp/srv"
+        server_pid=""
+        mkdir -p "$srv/hutch/releases/$version"
+        cp hutch.tar.gz "$srv/hutch/releases/$version/hutch.tar.gz"
+        if ! "$python3_bin" -c '
+        import sys
+        src, old, new, dest = sys.argv[1:5]
+        with open(src, encoding="utf-8") as handle:
+            raw = handle.read()
+        occurrences = raw.count(old)
+        if occurrences != 1:
+            print(f"setup-hutch: expected exactly one occurrence of the archive URL in the verified manifest, found {occurrences}", file=sys.stderr)
+            sys.exit(1)
+        with open(dest, "w", encoding="utf-8") as handle:
+            handle.write(raw.replace(old, new))
+        ' "$tmp/hutch-manifest.json" "$archive_url" "$new_archive_url" "$srv/hutch/releases/$version/manifest.json"; then
+          echo "setup-hutch: could not point the manifest at the loopback archive" >&2
+          exit 1
+        fi
+        "$python3_bin" -m http.server "$port" --bind 127.0.0.1 --directory "$srv" >"$tmp/http-server.log" 2>&1 &
+        server_pid=$!
+        stop_server() {
+          if [[ -n "$server_pid" ]] && kill -0 "$server_pid" 2>/dev/null; then
+            kill "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+          fi
+        }
+        trap stop_server EXIT
+        up=0
+        for _ in $(seq 1 50); do
+          if curl -fsS "http://127.0.0.1:${port}/hutch/releases/${version}/manifest.json" -o /dev/null 2>/dev/null; then
+            up=1
+            break
+          fi
+          sleep 0.2
+        done
+        if [[ "$up" != "1" ]]; then
+          echo "setup-hutch: loopback server did not come up on 127.0.0.1:${port}" >&2
+          exit 1
+        fi
+        DASH_ARTIFACTS_BASE_URL="http://127.0.0.1:${port}" sh hutch-install.sh --version "$version" --no-modify-path
+        stop_server
+        trap - EXIT
+        echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
+    - name: Install Hutch (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $version = "0.28.1"
+        $installerUrl = "https://hutch.blackboard.sh/hutch/install.ps1"
+        $installerSha256 = "185cc615d3d1b6e7156c104beb902cce3f4b9f35cb3d14df047586aa432883e7"
+        $manifestUrl = "https://hutch.blackboard.sh/hutch/releases/$version/manifest.json"
+        $manifestSha256 = "fa4c2026912598dfcfb9a90679a4332b9c7e4acf280aad4b0b9cf277c10173b9"
+        $tmp = Join-Path $env:RUNNER_TEMP ("pinar-hutch-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        $installer = Join-Path $tmp "hutch-install.ps1"
+        Invoke-WebRequest -UseBasicParsing -Uri $installerUrl -OutFile $installer
+        $installerHash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+        if ($installerHash -ne $installerSha256) { throw "setup-hutch: installer checksum mismatch" }
+        $manifest = Join-Path $tmp "hutch-manifest.json"
+        Invoke-WebRequest -UseBasicParsing -Uri $manifestUrl -OutFile $manifest
+        $manifestHash = (Get-FileHash -Algorithm SHA256 $manifest).Hash.ToLowerInvariant()
+        if ($manifestHash -ne $manifestSha256) { throw "setup-hutch: manifest checksum mismatch" }
+        if (-not ("HutchNativeArchitecture" -as [type])) {
+          Add-Type -TypeDefinition @'
+        using System;
+        using System.Runtime.InteropServices;
+        public static class HutchNativeArchitecture {
+          [DllImport("kernel32.dll", SetLastError = true)]
+          [return: MarshalAs(UnmanagedType.Bool)]
+          public static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
+        }
+        '@
+        }
+        [UInt16]$processMachine = 0
+        [UInt16]$nativeMachine = 0
+        if (-not [HutchNativeArchitecture]::IsWow64Process2([IntPtr]::new(-1), [ref]$processMachine, [ref]$nativeMachine)) {
+          throw "setup-hutch: could not detect native Windows architecture"
+        }
+        $platform = switch ($nativeMachine) {
+          0xAA64 { "windows-arm64" }
+          0x8664 { "windows-x64" }
+          default { throw "setup-hutch: unsupported Windows machine type $nativeMachine" }
+        }
+        $manifestObject = Get-Content -Raw $manifest | ConvertFrom-Json
+        $archive = $manifestObject.platforms.$($platform).archive
+        if (!$manifestObject.version -or !$manifestObject.revision -or !$archive.url -or !$archive.sha256 -or !$archive.size) {
+          throw "setup-hutch: release manifest is incomplete for $platform"
+        }
+        $archiveFile = Join-Path $tmp "hutch.tar.gz"
+        Invoke-WebRequest -UseBasicParsing -Uri $archive.url -OutFile $archiveFile
+        $archiveHash = (Get-FileHash -Algorithm SHA256 $archiveFile).Hash.ToLowerInvariant()
+        if ($archiveHash -ne $archive.sha256) { throw "setup-hutch: archive checksum mismatch" }
+        $actualSize = (Get-Item $archiveFile).Length
+        if ($actualSize -ne [long]$archive.size) { throw "setup-hutch: archive size mismatch" }
+
+        # Nothing the installer or its bootstrap fetches may come from the
+        # network after verification: serve the verified manifest and archive
+        # from a loopback server and point the installer at it. If the
+        # prerequisite is missing, fail loudly instead of falling back.
+        $python = Get-Command python3 -ErrorAction SilentlyContinue
+        if (-not $python) { $python = Get-Command python -ErrorAction SilentlyContinue }
+        if (-not $python) {
+          throw "setup-hutch: python is required to serve the verified files locally; refusing to fall back to the network"
+        }
+        $port = [int]((& $python.Source -c "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1]); s.close()") -replace '\s', '')
+        $newArchiveUrl = "http://127.0.0.1:$port/hutch/releases/$version/hutch.tar.gz"
+        $srv = Join-Path $tmp "srv"
+        New-Item -ItemType Directory -Force -Path (Join-Path $srv "hutch\releases\$version") | Out-Null
+        Copy-Item $archiveFile (Join-Path $srv "hutch\releases\$version\hutch.tar.gz")
+        $src = [System.IO.File]::ReadAllText($manifest)
+        $occurrences = [regex]::Matches($src, [regex]::Escape($archive.url)).Count
+        if ($occurrences -ne 1) { throw "setup-hutch: expected exactly one occurrence of the archive URL in the verified manifest, found $occurrences" }
+        $rewritten = $src.Replace($archive.url, $newArchiveUrl)
+        [System.IO.File]::WriteAllText((Join-Path $srv "hutch\releases\$version\manifest.json"), $rewritten)
+        $server = $null
+        try {
+          $server = Start-Process -FilePath $python.Source -ArgumentList @("-m", "http.server", "$port", "--bind", "127.0.0.1", "--directory", $srv) -NoNewWindow -PassThru
+          $up = $false
+          for ($i = 0; $i -lt 50; $i++) {
+            try {
+              Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/hutch/releases/$version/manifest.json" | Out-Null
+              $up = $true
+              break
+            } catch { Start-Sleep -Milliseconds 200 }
+          }
+          if (-not $up) { throw "setup-hutch: loopback server did not come up on 127.0.0.1:$port" }
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File $installer -Version $version -NoModifyPath -ArtifactsBaseUrl "http://127.0.0.1:$port"
+          if ($LASTEXITCODE -ne 0) { throw "setup-hutch: installer exited with code $LASTEXITCODE" }
+        } finally {
+          if ($server) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
+        }
+        Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:USERPROFILE ".hutch\bin")

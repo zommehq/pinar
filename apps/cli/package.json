@@ -1,0 +1,13 @@
+{
+  "name": "@pinar/cli",
+  "version": "0.11.0-rc.4",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./ai-settings": "./src/ai-settings.mjs",
+    "./history": "./src/history.mjs",
+    "./paths": "./src/paths.mjs",
+    "./preferences": "./src/preferences.mjs",
+    "./shots": "./src/shots.mjs"
+  }
+}

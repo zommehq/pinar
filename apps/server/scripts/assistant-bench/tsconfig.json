@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "types": ["bun", "unplugin-icons/types/react", "vite/client"]
+  },
+  "include": ["./*.ts", "../../src/types/**/*.d.ts", "../../worker-configuration.d.ts"],
+  "exclude": []
+}

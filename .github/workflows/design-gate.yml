@@ -1,0 +1,38 @@
+name: Design gate
+
+# Parity between the code and the root DESIGN.md: the Google DESIGN.md lint,
+# the forbidden utility classes and the token values in the shared stylesheet.
+# The scripts under scripts/design/ are vendored from the design-workflow skill.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: design-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  design-gate:
+    name: DESIGN.md parity
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - name: Lint DESIGN.md
+        run: bunx @google/design.md@0.4.0 lint DESIGN.md
+      - name: Check forbidden classes
+        run: bun scripts/design/check-classes.ts --project .
+      - name: Check token mapping
+        run: bun scripts/design/check-tokens.ts --project .
