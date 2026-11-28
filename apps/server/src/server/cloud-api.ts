@@ -5246,6 +5246,39 @@ async function assertSessionOwner(env: CloudEnv, id: string, principal: Principa
   return !existing || existing.userId === principal.id;
 }
 
+// PIN-139: the claim of a client-chosen session id is a write, not a read.
+// `assertSessionOwner` answers for the row that exists at that moment; two
+// accounts can both pass it for a fresh id before either has one, and the
+// capture upsert then handed the row — and the bucket key under it — to
+// whoever wrote last. The claim inserts the row for the caller before any
+// bucket effect (put, delete, orphan delete), so exactly one account can reach
+// `shots/<id>.png` for a new id; the loser answers 409 and touches nothing.
+//
+// `claimed`: this call created the row. `owned`: the caller already had it (a
+// repeat save or upload). `taken`: another account has it. In D1 the insert
+// and the ownership question are one statement plus a read-back that the
+// upsert below can never invalidate (it does not move a row to another
+// account); without D1 the check and the set are one synchronous step.
+type SessionClaim = "claimed" | "owned" | "taken";
+
+async function claimSessionId(env: CloudEnv, id: string, userId: string): Promise<SessionClaim> {
+  const createdAt = currentDate().toISOString();
+  if (env.DB) {
+    const result = await env.DB.prepare(
+      "INSERT INTO sessions (id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    ).bind(id, userId, createdAt).run();
+    if (Number(result.meta?.changes ?? 0) > 0) return "claimed";
+    const row = await env.DB.prepare("SELECT user_id FROM sessions WHERE id = ?").bind(id).first();
+    return row && String(row.user_id) === userId ? "owned" : "taken";
+  }
+  const existing = memorySessions.get(id);
+  if (!existing) {
+    memorySessions.set(id, sessionFromRow({ created_at: createdAt, id, user_id: userId }));
+    return "claimed";
+  }
+  return existing.userId === userId ? "owned" : "taken";
+}
+
 // PIN-137: the bucket object `shotObjectKey(X)` belongs to session `X` and to
 // nothing else — the upload is its only writer and it always files it under
 // the uploader's own gated session id. So a row owns its shot exactly when
@@ -6069,10 +6102,12 @@ async function deleteProjectContainer(env: CloudEnv, principal: Principal, id: s
   return true;
 }
 
-// The columns of a session row an upsert rewrites, without its place.
+// The columns of a session row an upsert rewrites, without its place. The
+// account is not one of them: a row never moves to another owner (PIN-139),
+// and the upsert below writes only the row the account already has.
 const SESSION_CONTENT_UPDATE = `url=excluded.url, title=excluded.title, shot_id=excluded.shot_id,
        shot_url=excluded.shot_url, pin_count=excluded.pin_count, pins_json=excluded.pins_json,
-       created_at=excluded.created_at, user_id=excluded.user_id, plan=excluded.plan,
+       created_at=excluded.created_at, plan=excluded.plan,
        is_permanent=excluded.is_permanent, byte_size=excluded.byte_size,
        include_screenshot=excluded.include_screenshot`;
 // The session's place: its collection, position, batch and automatic-filing mark.
@@ -6110,8 +6145,10 @@ function withStoredPlacement(session: Session, stored: Session): Session {
 // createMcpSession) place the session.
 //
 // Resolves to whether the row was written: always for a capture write, and
-// for an edit only when the owner's row still existed. The pin index mark
-// and the open reviews follow a written row only.
+// for an edit only when the owner's row still existed. A row of another
+// account is never written (PIN-139): the update keeps it where it is and
+// reports false. The pin index mark and the open reviews follow a written row
+// only.
 export async function persistSession(
   env: CloudEnv,
   session: Session,
@@ -6144,12 +6181,15 @@ export async function persistSession(
     written = Number(result.meta?.changes ?? 0) > 0;
   } else if (env.DB) {
     const update = `${SESSION_CONTENT_UPDATE},\n       ${SESSION_PLACEMENT_UPDATE}`;
+    // PIN-139: the upsert never rewrites the account of a row another account
+    // owns. It only claims a fresh id or updates the caller's own row, and a
+    // lost race writes nothing (`changes` 0) instead of taking the row.
     const upsert = env.DB.prepare(
       `INSERT INTO sessions (
          id, url, title, shot_id, shot_url, pin_count, pins_json, created_at, user_id,
          plan, is_permanent, byte_size, collection_id, position, include_screenshot, batch_id, filed_by
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET ${update}`,
+       ON CONFLICT(id) DO UPDATE SET ${update} WHERE sessions.user_id = excluded.user_id`,
     ).bind(
       session.id,
       session.page.url || "",
@@ -6170,14 +6210,16 @@ export async function persistSession(
       session.filedBy === "auto" ? "auto" : null,
     );
     if (claimCollectionId) {
-      await env.DB.batch([
+      const results = await env.DB.batch([
         upsert,
         env.DB.prepare(
           "UPDATE batches SET filing_collection_id = ? WHERE id = ? AND user_id = ? AND filing_collection_id IS NOT NULL",
         ).bind(claimCollectionId, batchId, session.userId || ""),
-      ]);
+      ]) as Array<{ meta?: { changes?: number } }>;
+      written = Number(results[0]?.meta?.changes ?? 0) > 0;
     } else {
-      await upsert.run();
+      const result = await upsert.run();
+      written = Number(result.meta?.changes ?? 0) > 0;
     }
   } else if (options.keepPlacement) {
     const stored = memorySessions.get(session.id);
@@ -6186,8 +6228,14 @@ export async function persistSession(
       memorySessions.set(session.id, withCloudBatchId(sessionFromCapture(capture, withStoredPlacement(session, stored)), cloudSessionBatchId(stored)));
     }
   } else {
-    memorySessions.set(session.id, withCloudBatchId(sessionFromCapture(capture, session), batchId));
-    if (claimCollectionId) claimFollowsMemoryBatch(session.userId || "", batchId, claimCollectionId);
+    const stored = memorySessions.get(session.id);
+    // PIN-139: the in-memory twin of the upsert's owner guard.
+    if (stored && stored.userId !== (session.userId ?? null)) {
+      written = false;
+    } else {
+      memorySessions.set(session.id, withCloudBatchId(sessionFromCapture(capture, session), batchId));
+      if (claimCollectionId) claimFollowsMemoryBatch(session.userId || "", batchId, claimCollectionId);
+    }
   }
   if (!written) return false;
   // Title, URL, notes or pins may have changed: the pin index of the session
@@ -7790,9 +7838,6 @@ async function uploadShot(request: Request, env: CloudEnv) {
       ({ destination, filed } = await settleBatchDestination(env, principal, { batchId, destination, filed, id }));
     }
   }
-  if (env.PINAR_BUCKET) {
-    await env.PINAR_BUCKET.put(shotObjectKey(id), imageBytes, { httpMetadata: { contentType: "image/png" } });
-  }
   const session = sessionFromCapture(capture, {
     byteSize: imageBytes.byteLength,
     collectionId: destination.collectionId,
@@ -7813,6 +7858,14 @@ async function uploadShot(request: Request, env: CloudEnv) {
     // an earlier one.
     ...(filed?.filedBy ? { filedBy: filed.filedBy } : {}),
   });
+  // PIN-139: the id is claimed for this account before the object exists, so
+  // a second account racing the same fresh id is refused here instead of
+  // after it has already overwritten (or deleted) this upload's object.
+  const claim = await claimSessionId(env, id, principal.id);
+  if (claim === "taken") return json({ error: "Session id is unavailable" }, 409);
+  if (env.PINAR_BUCKET) {
+    await env.PINAR_BUCKET.put(shotObjectKey(id), imageBytes, { httpMetadata: { contentType: "image/png" } });
+  }
   try {
     await persistSession(env, session, batchId);
   } catch {
@@ -7857,8 +7910,17 @@ async function saveHistory(request: Request, env: CloudEnv) {
   // the capture fence's `screenshot.id`, which the parser defaults to the
   // capture id, so a save that names nothing still names its own id.
   const referencedShotId = clientShotId || capture.screenshot.id;
-  if (referencedShotId && referencedShotId !== id) return json({ error: "Shot is unavailable" }, 409);
   const storedShot = await storedSessionShotState(env, principal.id, id);
+  // PIN-139: a legacy row whose stored `shot_id` names another session
+  // delivers a fence naming that id (the pre-PIN-137 viewer built it from the
+  // row). Posting the row's own document back under its own id is this row's
+  // own reference, so it is ignored rather than refused: the save stores
+  // `shot_id` empty and `byte_size` 0, exactly as for a row that owns no
+  // shot. Every other non-self reference keeps the 409 below.
+  const legacyOwnReference = Boolean(storedShot)
+    && referencedShotId === storedShot!.shotId
+    && referencedShotId !== id;
+  if (referencedShotId && referencedShotId !== id && !legacyOwnReference) return json({ error: "Shot is unavailable" }, 409);
   // An existing row keeps the shot and the byte size the server gave it; a row
   // that owns no shot of its own — a new row, or an older row left pointing at
   // another session — has neither, because only an upload creates a shot and
@@ -7906,15 +7968,22 @@ async function saveHistory(request: Request, env: CloudEnv) {
   }
   const batchId = await resolveCaptureBatchId(env, principal, body);
   if (batchId instanceof Response) return batchId;
+  // PIN-139: the row is claimed for this account before any bucket effect, so
+  // an id that was free a moment ago cannot be taken by another account
+  // between this claim and the leftover delete below.
+  const claim = await claimSessionId(env, id, principal.id);
+  if (claim === "taken") return json({ error: "Session id is unavailable" }, 409);
   // PIN-137: no orphan resurrection. An id that no row owns can still name a
   // `shots/<id>.png` an earlier row of the same id left behind (a failed
   // bucket delete). This row owns that key from now on, so the leftover goes
-  // away before the row is written: the id was just claimed by this caller
-  // under `assertSessionOwner` above, so the key is the caller's own and never
-  // another account's object. Best effort and awaited; a failure leaves the
-  // object unreadable anyway, because a row that owns a missing shot serves
-  // nothing and the next upload overwrites the key.
-  if (!storedShot && env.PINAR_BUCKET) {
+  // away before the row is written: the id is this caller's at the claim
+  // above, so the key is the caller's own and never another account's object,
+  // and only a row this call created (`claimed`) can have a leftover — an
+  // `owned` row may carry the object of a concurrent write of its own.
+  // Best effort and awaited; a failure leaves the object unreadable anyway,
+  // because a row that owns a missing shot serves nothing and the next upload
+  // overwrites the key.
+  if (claim === "claimed" && env.PINAR_BUCKET) {
     await env.PINAR_BUCKET.delete(shotObjectKey(id)).catch(() => undefined);
   }
   try {
@@ -8964,8 +9033,10 @@ function memoryPinSessionRows(filter: (session: Session) => boolean, limit: numb
 // the person is a candidate and isCollectionCollaborator keeps the accepted
 // ones of an owner on Pro, the rule of mcpSessionSummaries; session(id)
 // asks findAccessibleSession. `shared: false` (the cron, as the owner) sees
-// only the owner's sessions (findOwnedSession).
-function cloudPinSourceData(env: CloudEnv, principal: Principal, options: { shared: boolean }): CloudPinSourceData {
+// only the owner's sessions (findOwnedSession). Exported for the ownership
+// tests of its `shot()` (PIN-139): the assistant's own access to a screenshot
+// is this function's, not a stub's.
+export function cloudPinSourceData(env: CloudEnv, principal: Principal, options: { shared: boolean }): CloudPinSourceData {
   return {
     async ownedSessions(limit) {
       if (env.DB) {

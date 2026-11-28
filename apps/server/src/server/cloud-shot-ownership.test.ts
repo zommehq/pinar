@@ -17,8 +17,12 @@ import { CURRENT_LEGAL_VERSION } from "../lib/legal-documents";
 import {
   cleanupOldRecords,
   type CloudEnv,
+  cloudPinSourceData,
+  findOwnedSession,
   handleCloudApiRequest,
   handleCloudPublicRequest,
+  type Principal,
+  persistSession,
   resetCloudMemoryStateForTests,
   setCloudNowForTests,
 } from "./cloud-api";
@@ -80,10 +84,22 @@ function bucketBinding() {
   // is the temptation the authorized answer must not pass through (F5), and the
   // disposition marker proves the copy's metadata really was written.
   let objectCacheControl: string | null = null;
+  // A one-shot interleaving hook: the operation that fires it runs the other
+  // account's request inside the bucket window (PIN-139), the way the review's
+  // PROBE-8 did for the id-creation race. It is cleared before it runs, so the
+  // nested request's own bucket calls never fire it again.
+  let putHook: (() => Promise<void>) | null = null;
+  let deleteHook: (() => Promise<void>) | null = null;
+  async function runHook(hook: (() => Promise<void>) | null) {
+    if (hook) await hook();
+  }
   const binding = {
     async delete(key: string) {
       deletedKeys.push(key);
       objects.delete(key);
+      const hook = deleteHook;
+      deleteHook = null;
+      await runHook(hook);
     },
     async get(key: string) {
       getKeys.push(key);
@@ -101,6 +117,9 @@ function bucketBinding() {
     async put(key: string, value: Uint8Array) {
       putKeys.push(key);
       objects.set(key, value);
+      const hook = putHook;
+      putHook = null;
+      await runHook(hook);
     },
   } as unknown as NonNullable<CloudEnv["PINAR_BUCKET"]>;
   // An object that exists with no accounting row behind it: what a failed
@@ -112,7 +131,13 @@ function bucketBinding() {
   function serveObjectMetadata(cacheControl: string | null) {
     objectCacheControl = cacheControl;
   }
-  return { binding, deletedKeys, getKeys, objects, plant, putKeys, serveObjectMetadata };
+  function armPutHook(hook: () => Promise<void>) {
+    putHook = hook;
+  }
+  function armDeleteHook(hook: () => Promise<void>) {
+    deleteHook = hook;
+  }
+  return { armDeleteHook, armPutHook, binding, deletedKeys, getKeys, objects, plant, putKeys, serveObjectMetadata };
 }
 
 function migratedDatabase() {
@@ -725,13 +750,31 @@ describe("cloud shot ownership and server-owned byte size (PIN-137)", () => {
       insertLegacyReference(db, "holder_a_20", "usr_a", "target_a_20", PNG_BYTES);
       assert.equal(usedBytes(db, "usr_a"), PNG_BYTES * 2, "the borrowed bytes were double counted");
 
+      // PIN-139: this row's own stored reference is now ignored, not refused
+      // (a fence round-trip under its own id), so the edit normalizes the row.
       const edited = await jsonRequest("/api/history", {
         id: "holder_a_20",
         page: { title: "Edited holder", url: httpsUrl("edited-holder") },
         pins: [],
         shotId: "target_a_20",
       }, { cookie: accountCookieFor(env, "a") }, "POST", env);
-      assert.equal(edited.status, 409, "the edit cannot name the borrowed shot");
+      assert.equal(edited.status, 201, "the row's own stored reference is not a reference to keep");
+      const editedSession = (await jsonBody(edited)).session as Record<string, unknown>;
+      assert.equal(editedSession.shotId, "", "the edit stops the row standing in for another session");
+      assert.equal(Number(editedSession.byteSize), 0, "and it stops counting bytes for an object it does not own");
+      assert.equal((await rowOf(db, "holder_a_20"))?.shot_id, "");
+      assert.equal(usedBytes(db, "usr_a"), PNG_BYTES, "one object, counted once");
+
+      // A different reference on the same (now normalized) row is still
+      // refused: only the row's own stored id was the exception.
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "target_a_24", env)).status, 201);
+      const foreign = await jsonRequest("/api/history", {
+        id: "holder_a_20",
+        page: { title: "Edited holder", url: httpsUrl("edited-holder") },
+        pins: [],
+        shotId: "target_a_24",
+      }, { cookie: accountCookieFor(env, "a") }, "POST", env);
+      assert.equal(foreign.status, 409, "the edit cannot name another session's shot");
 
       const clean = await jsonRequest("/api/history", {
         id: "holder_a_20",
@@ -740,10 +783,10 @@ describe("cloud shot ownership and server-owned byte size (PIN-137)", () => {
       }, { cookie: accountCookieFor(env, "a") }, "POST", env);
       assert.equal(clean.status, 201);
       const session = (await jsonBody(clean)).session as Record<string, unknown>;
-      assert.equal(session.shotId, "", "an edit stops the row standing in for another session");
+      assert.equal(session.shotId, "");
       assert.equal(session.shotUrl, null);
-      assert.equal(Number(session.byteSize), 0, "and it stops counting bytes for an object it does not own");
-      assert.equal(usedBytes(db, "usr_a"), PNG_BYTES, "one object, counted once");
+      assert.equal(Number(session.byteSize), 0);
+      assert.equal(usedBytes(db, "usr_a"), PNG_BYTES * 2, "the two uploaded objects, nothing borrowed");
       assert.ok(bucket.objects.has("shots/target_a_20.png"), "the owner's object is untouched");
     });
   });
@@ -1140,6 +1183,363 @@ describe("cloud shot ownership and server-owned byte size (PIN-137)", () => {
         "private, no-store",
         "a public lifetime stored on the object never reaches the answer",
       );
+    });
+  });
+});
+
+// PIN-139: the three P3 findings PIN-137 left.
+//
+// 1. The claim of a client-chosen id is a write taken before the bucket effect,
+//    so two accounts racing a fresh id cannot both pass: the loser answers 409
+//    and causes no bucket effect, and an upsert never moves a row to another
+//    account. Each race below runs the other account's request inside its
+//    bucket window (the review's PROBE-8 shape), the only way the
+//    check-then-act this fix removes can be reached.
+// 2. A legacy row's own delivered fence names the shot it borrowed; posting it
+//    back under the row's own id stores no shot instead of answering 409.
+// 3. The assistant's `shot()` refuses a row whose stored shot is not its id.
+describe("atomic session id claim and legacy fence (PIN-139)", () => {
+  beforeEach(() => {
+    resetCloudMemoryStateForTests();
+    setCloudNowForTests(NOW);
+    mcpSessions.clear();
+    cookies.clear();
+  });
+
+  afterEach(() => resetCloudMemoryStateForTests());
+
+  async function twoAccounts(db: Database) {
+    cookies.set("a", await accountCookie(db, "usr_a", "a@example.test", `pws_${"c".repeat(43)}`));
+    cookies.set("b", await accountCookie(db, "usr_b", "b@example.test", `pws_${"d".repeat(43)}`));
+  }
+
+  function raceSave(cookie: string, id: string, env: CloudEnv, body: Record<string, unknown> = {}) {
+    return jsonRequest("/api/history", {
+      id,
+      page: { title: `Raced ${id}`, url: httpsUrl(id) },
+      pins: [],
+      ...body,
+    }, { cookie }, "POST", env);
+  }
+
+  test("an upload raced by a save of the same fresh id: the save answers 409 and deletes nothing (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      let loserStatus = 0;
+      let loserBody: Record<string, unknown> | null = null;
+      let loserPuts: string[] = [];
+      let loserDeletes: string[] = [];
+      bucket.armPutHook(async () => {
+        const putsBefore = bucket.putKeys.length;
+        const deletesBefore = bucket.deletedKeys.length;
+        const response = await raceSave(accountCookieFor(env, "b"), "race_up_save_01", env);
+        loserStatus = response.status;
+        loserBody = await jsonBody(response);
+        loserPuts = bucket.putKeys.slice(putsBefore);
+        loserDeletes = bucket.deletedKeys.slice(deletesBefore);
+      });
+
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "race_up_save_01", env)).status, 201);
+
+      assert.equal(loserStatus, 409, "the save loses the race");
+      assert.deepEqual(loserBody, { error: "Session id is unavailable" });
+      assert.deepEqual(loserPuts, [], "the loser uploads nothing");
+      assert.deepEqual(loserDeletes, [], "and deletes nothing");
+      const row = await rowOf(db, "race_up_save_01");
+      assert.equal(row?.user_id, "usr_a", "the uploader keeps its row");
+      assert.equal(row?.shot_id, "race_up_save_01");
+      assert.equal(Number(row?.byte_size), PNG_BYTES);
+      assert.ok(bucket.objects.has("shots/race_up_save_01.png"), "the uploader keeps its object");
+      const served = await handleCloudPublicRequest(
+        new Request("https://pinar.test/shots/race_up_save_01.png", { headers: { cookie: accountCookieFor(env, "a") } }),
+        env,
+      );
+      assert.equal(served.status, 200, "and the row still serves it");
+      assert.equal(Buffer.from(await served.arrayBuffer()).byteLength, PNG_BYTES);
+    });
+  });
+
+  test("two uploads racing a fresh id: the loser answers 409 and writes no object (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      let loserStatus = 0;
+      let loserBody: Record<string, unknown> | null = null;
+      let loserPuts: string[] = [];
+      bucket.armPutHook(async () => {
+        const putsBefore = bucket.putKeys.length;
+        const response = await uploadShot(accountCookieFor(env, "b"), "race_up_up_02", env);
+        loserStatus = response.status;
+        loserBody = await jsonBody(response);
+        loserPuts = bucket.putKeys.slice(putsBefore);
+      });
+
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "race_up_up_02", env)).status, 201);
+
+      assert.equal(loserStatus, 409);
+      assert.deepEqual(loserBody, { error: "Session id is unavailable" });
+      assert.deepEqual(loserPuts, [], "the loser's object is never written");
+      const row = await rowOf(db, "race_up_up_02");
+      assert.equal(row?.user_id, "usr_a");
+      assert.equal(row?.shot_id, "race_up_up_02");
+      assert.ok(bucket.objects.has("shots/race_up_up_02.png"));
+    });
+  });
+
+  test("a save raced by an upload of the id it is claiming: the claim precedes the orphan delete (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      // A leftover object under an id no row owns is what a new save removes.
+      await bucket.plant("shots/race_save_up_03.png");
+      let loserStatus = 0;
+      let loserBody: Record<string, unknown> | null = null;
+      let loserPuts: string[] = [];
+      bucket.armDeleteHook(async () => {
+        const putsBefore = bucket.putKeys.length;
+        const response = await uploadShot(accountCookieFor(env, "b"), "race_save_up_03", env);
+        loserStatus = response.status;
+        loserBody = await jsonBody(response);
+        loserPuts = bucket.putKeys.slice(putsBefore);
+      });
+
+      const saved = await raceSave(accountCookieFor(env, "a"), "race_save_up_03", env);
+      assert.equal(saved.status, 201, JSON.stringify(await jsonBody(saved)));
+
+      assert.equal(loserStatus, 409, "the upload loses the race");
+      assert.deepEqual(loserBody, { error: "Session id is unavailable" });
+      assert.deepEqual(loserPuts, [], "the loser's object is never written");
+      const row = await rowOf(db, "race_save_up_03");
+      assert.equal(row?.user_id, "usr_a");
+      assert.equal(row?.shot_id, "", "the saver's row owns no shot");
+      assert.equal(bucket.objects.has("shots/race_save_up_03.png"), false, "the leftover went with the claim");
+    });
+  });
+
+  test("an id another account owns answers 409 on both write routes and touches no object (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "owned_by_a_04", env)).status, 201);
+      const deletesBefore = bucket.deletedKeys.length;
+      const putsBefore = bucket.putKeys.length;
+
+      const save = await raceSave(accountCookieFor(env, "b"), "owned_by_a_04", env);
+      assert.equal(save.status, 409);
+      assert.deepEqual(await jsonBody(save), { error: "Session id is unavailable" });
+
+      const upload = await uploadShot(accountCookieFor(env, "b"), "owned_by_a_04", env);
+      assert.equal(upload.status, 409);
+      assert.deepEqual(await jsonBody(upload), { error: "Session id is unavailable" });
+
+      assert.deepEqual(bucket.deletedKeys.slice(deletesBefore), [], "no bucket delete");
+      assert.deepEqual(bucket.putKeys.slice(putsBefore), [], "no bucket put");
+      const row = await rowOf(db, "owned_by_a_04");
+      assert.equal(row?.user_id, "usr_a");
+      assert.equal(row?.shot_id, "owned_by_a_04");
+      assert.equal(Number(row?.byte_size), PNG_BYTES);
+      assert.ok(bucket.objects.has("shots/owned_by_a_04.png"));
+    });
+  });
+
+  test("the owner's own repeat save and upload keep their row and object (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "repeat_a_05", env)).status, 201);
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "repeat_a_05", env)).status, 201);
+      const saved = await raceSave(accountCookieFor(env, "a"), "repeat_a_05", env, {
+        pins: [{ comment: "Pin on repeat_a_05", number: 1 }],
+        title: "Renamed",
+      });
+      assert.equal(saved.status, 201);
+      const session = (await jsonBody(saved)).session as Record<string, unknown>;
+      assert.equal(session.shotId, "repeat_a_05");
+      assert.equal(Number(session.byteSize), PNG_BYTES);
+      assert.equal((await rowOf(db, "repeat_a_05"))?.user_id, "usr_a");
+      assert.equal(Number((await rowOf(db, "repeat_a_05"))?.byte_size), PNG_BYTES);
+      assert.deepEqual(bucket.deletedKeys, [], "a repeat write deletes nothing");
+    });
+  });
+
+  test("an upsert never moves a row to another account (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "guard_a_06", env)).status, 201);
+      const principal: Principal = { id: "usr_a", isPermanent: false, kind: "account", plan: "free" };
+      const owned = await findOwnedSession(env, principal, "guard_a_06");
+      assert.ok(owned);
+
+      const stolen = await persistSession(env, {
+        ...owned!,
+        page: { ...owned!.page, title: "Taken" },
+        userId: "usr_b",
+      }, null);
+
+      assert.equal(stolen, false, "the write of another account is not written");
+      const row = await rowOf(db, "guard_a_06");
+      assert.equal(row?.user_id, "usr_a", "the row stays with its account");
+      assert.equal(row?.shot_id, "guard_a_06");
+      assert.equal(Number(row?.byte_size), PNG_BYTES);
+      assert.notEqual(row?.title, "Taken", "and keeps its content");
+      assert.ok(bucket.objects.has("shots/guard_a_06.png"));
+    });
+  });
+
+  test("an upload raced by a save keeps its row and object without D1 too", async () => {
+    const bucket = bucketBinding();
+    const env: CloudEnv = { ...TEST_ENV, PINAR_BUCKET: bucket.binding };
+    for (const identity of [identityA, identityB]) {
+      assert.equal((await api("/api/installations", {
+        body: JSON.stringify({
+          installationId: identity.id,
+          installationToken: identity.token,
+          legalAcceptance: REMOTE_FREE_LEGAL_ACCEPTANCE,
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })).status, 201);
+    }
+    let loserStatus = 0;
+    let loserBody: Record<string, unknown> | null = null;
+    let loserDeletes: string[] = [];
+    let loserPuts: string[] = [];
+    bucket.armPutHook(async () => {
+      const putsBefore = bucket.putKeys.length;
+      const deletesBefore = bucket.deletedKeys.length;
+      const response = await api("/api/history", {
+        body: JSON.stringify({
+          id: "race_mem_07",
+          page: { title: "Racer", url: httpsUrl("race-mem") },
+          pins: [],
+        }),
+        headers: { ...Object.fromEntries(identityHeaders(identityB)), "content-type": "application/json" },
+        method: "POST",
+      }, env);
+      loserStatus = response.status;
+      loserBody = await jsonBody(response);
+      loserPuts = bucket.putKeys.slice(putsBefore);
+      loserDeletes = bucket.deletedKeys.slice(deletesBefore);
+    });
+
+    assert.equal((await api("/api/shots", {
+      body: JSON.stringify({
+        id: "race_mem_07",
+        image: VALID_PNG,
+        page: { title: "Racer", url: httpsUrl("race-mem") },
+        pins: [],
+      }),
+      headers: { ...Object.fromEntries(identityHeaders(identityA)), "content-type": "application/json" },
+      method: "POST",
+    } as RequestInit, env)).status, 201);
+
+    assert.equal(loserStatus, 409);
+    assert.deepEqual(loserBody, { error: "Session id is unavailable" });
+    assert.deepEqual(loserPuts, []);
+    assert.deepEqual(loserDeletes, []);
+    assert.ok(bucket.objects.has("shots/race_mem_07.png"), "the upload's object survives");
+    const listed = await jsonBody(await api("/api/history", { headers: identityHeaders(identityA) }, env));
+    const sessions = listed.sessions as Array<Record<string, unknown>>;
+    assert.deepEqual(sessions.map((item) => item.id), ["race_mem_07"], "only the uploader's row is left");
+    assert.equal(Number(sessions[0]!.byteSize), PNG_BYTES);
+    assert.equal(sessions[0]!.shotId, "race_mem_07");
+  });
+
+  // ------------------------------------------------- decision 2: legacy fence
+
+  test("a legacy row's own delivered fence round-trips and stores no shot (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "legacy_target_a_10", env)).status, 201);
+      insertLegacyReference(db, "legacy_own_a_11", "usr_a", "legacy_target_a_10", PNG_BYTES);
+
+      // The fence the row's own delivered document names: the shot it borrowed
+      // before the row was normalized.
+      const roundTrip = await jsonRequest("/api/history", {
+        id: "legacy_own_a_11",
+        page: { title: "Legacy own fence", url: httpsUrl("legacy-own") },
+        pins: [],
+        screenshot: { format: "png", height: 1, id: "legacy_target_a_10", missing: false, width: 1 },
+      }, { cookie: accountCookieFor(env, "a") }, "POST", env);
+      const roundTripBody = await jsonBody(roundTrip);
+      assert.equal(roundTrip.status, 201, JSON.stringify(roundTripBody));
+      const session = roundTripBody.session as Record<string, unknown>;
+      assert.equal(session.shotId, "", "the ignored reference leaves the row owning no shot");
+      assert.equal(session.shotUrl, null);
+      assert.equal(Number(session.byteSize), 0);
+      const row = await rowOf(db, "legacy_own_a_11");
+      assert.equal(row?.shot_id, "");
+      assert.equal(String(row?.shot_url), "");
+      assert.equal(Number(row?.byte_size), 0);
+      assert.equal(usedBytes(db, "usr_a"), PNG_BYTES, "the borrowed bytes stop being counted");
+      assert.ok(bucket.objects.has("shots/legacy_target_a_10.png"), "the referenced object is untouched");
+
+      // The same rule through the body's explicit reference.
+      insertLegacyReference(db, "legacy_own_a_12", "usr_a", "legacy_target_a_10", PNG_BYTES);
+      const byShotId = await jsonRequest("/api/history", {
+        id: "legacy_own_a_12",
+        page: { title: "Legacy explicit", url: httpsUrl("legacy-explicit") },
+        pins: [],
+        shotId: "legacy_target_a_10",
+      }, { cookie: accountCookieFor(env, "a") }, "POST", env);
+      assert.equal(byShotId.status, 201);
+      assert.equal((await rowOf(db, "legacy_own_a_12"))?.shot_id, "");
+      assert.equal(Number((await rowOf(db, "legacy_own_a_12"))?.byte_size), 0);
+    });
+  });
+
+  test("any other non-self reference on that legacy row still answers 409 (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "legacy_target_a_20", env)).status, 201);
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "legacy_other_a_21", env)).status, 201);
+      insertLegacyReference(db, "legacy_own_a_22", "usr_a", "legacy_target_a_20", PNG_BYTES);
+
+      for (const reference of ["legacy_other_a_21", "no_such_shot_022"]) {
+        const refused = await jsonRequest("/api/history", {
+          id: "legacy_own_a_22",
+          page: { title: "Legacy foreign", url: httpsUrl("legacy-foreign") },
+          pins: [],
+          shotId: reference,
+        }, { cookie: accountCookieFor(env, "a") }, "POST", env);
+        assert.equal(refused.status, 409, `a reference to ${reference} is still refused`);
+        assert.deepEqual(await jsonBody(refused), { error: "Shot is unavailable" });
+      }
+      const row = await rowOf(db, "legacy_own_a_22");
+      assert.equal(row?.shot_id, "legacy_target_a_20", "the row is unchanged");
+      assert.equal(Number(row?.byte_size), PNG_BYTES);
+
+      // The rule is the caller's own row: another account's legacy row is not
+      // a row for this caller, so its reference is not "its own".
+      insertLegacyReference(db, "legacy_b_23", "usr_a", "legacy_target_a_20", 0);
+      const foreignRow = await jsonRequest("/api/history", {
+        id: "legacy_b_23",
+        page: { title: "Not mine", url: httpsUrl("not-mine") },
+        pins: [],
+        screenshot: { format: "png", height: 1, id: "legacy_target_a_20", missing: false, width: 1 },
+      }, { cookie: accountCookieFor(env, "b") }, "POST", env);
+      assert.equal(foreignRow.status, 409);
+      assert.deepEqual(await jsonBody(foreignRow), { error: "Session id is unavailable" });
+      assert.equal((await rowOf(db, "legacy_b_23"))?.user_id, "usr_a");
+    });
+  });
+
+  // ------------------------------------------ decision 3: the assistant's shot()
+
+  test("the assistant's shot() serves only a row that owns its shot (D1)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      await twoAccounts(db);
+      assert.equal((await uploadShot(accountCookieFor(env, "a"), "assistant_shot_a_30", env)).status, 201);
+      insertLegacyReference(db, "assistant_legacy_a_31", "usr_a", "assistant_shot_a_30", 0);
+      // An object under the legacy row's own id: what a stale leftover or an
+      // out-of-band write leaves, and what a reader without the ownership
+      // check would index as that row's screenshot.
+      await bucket.plant("shots/assistant_legacy_a_31.png");
+      const principal: Principal = { id: "usr_a", isPermanent: false, kind: "account", plan: "free" };
+      const data = cloudPinSourceData(env, principal, { shared: false });
+
+      assert.equal(await data.shot("assistant_legacy_a_31"), null, "a row whose stored shot is not its id has no shot");
+      assert.ok(!bucket.getKeys.includes("shots/assistant_legacy_a_31.png"), "the object is not even read");
+
+      const own = await data.shot("assistant_shot_a_30");
+      assert.ok(own, "the owning row keeps its shot");
+      assert.equal(own!.byteLength, PNG_BYTES);
     });
   });
 });
