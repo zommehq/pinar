@@ -502,6 +502,39 @@ describe("remote installation isolation", () => {
     assert.equal(body.session.id, "session_owner_get_001");
   });
 
+  test("authorized content reads answer private, no-store (PIN-139 B sweep)", async () => {
+    await register(identityA);
+    const headers = (extra: HeadersInit = {}) => identityHeaders(identityA, extra);
+    const createdProject = await jsonBody(await api("/api/projects", {
+      body: JSON.stringify({ name: "Cache sweep" }),
+      headers: headers({ "content-type": "application/json" }),
+      method: "POST",
+    }));
+    assert.ok(isRecord(createdProject.project));
+    const projectId = String(createdProject.project.id);
+    const createdCollection = await jsonBody(await api(`/api/projects/${projectId}/collections`, {
+      body: JSON.stringify({ name: "Cache sweep collection" }),
+      headers: headers({ "content-type": "application/json" }),
+      method: "POST",
+    }));
+    assert.ok(isRecord(createdCollection.collection));
+    const collectionId = String(createdCollection.collection.id);
+    assert.equal((await upload(identityA, "cache_sweep_001", "Cache sweep session")).status, 201);
+
+    const authorizedReads: Array<[string, Response]> = [
+      ["GET /api/preferences", await api("/api/preferences", { headers: headers() })],
+      ["GET /api/loop-metrics", await api("/api/loop-metrics", { headers: headers() })],
+      ["GET /api/projects", await api("/api/projects", { headers: headers() })],
+      ["GET /api/projects/:id/collections", await api(`/api/projects/${projectId}/collections`, { headers: headers() })],
+      ["GET /api/collections/:id", await api(`/api/collections/${collectionId}`, { headers: headers() })],
+      ["GET /api/shares", await api("/api/shares", { headers: headers() })],
+    ];
+    for (const [name, response] of authorizedReads) {
+      assert.equal(response.status, 200, `${name} should serve (got ${response.status})`);
+      assert.equal(response.headers.get("cache-control"), "private, no-store", `${name} must not be publicly cacheable`);
+    }
+  });
+
   test("stores shots under the shots prefix inside the environment bucket", async () => {
     const bucket = bucketBinding();
     const env = { ...TEST_ENV, PINAR_BUCKET: bucket.binding };

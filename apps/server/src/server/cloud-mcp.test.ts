@@ -447,6 +447,9 @@ describe("cloud MCP endpoint", () => {
       for (const path of ["/api/public/collections/collection_foreign", "/api/sessions/session_foreign", "/api/sessions/session_wrong_collection"]) {
         const nested = await handleCloudApiRequest(new Request(`https://pinar.test${path}?token=${encodeURIComponent(token)}`), env);
         assert.equal(nested.status, 404);
+        if (path.startsWith("/api/public/")) {
+          assert.equal(nested.headers.get("cache-control"), "private, no-store", "the public collection 404 is not cacheable");
+        }
       }
     } finally {
       db.close();
@@ -557,12 +560,36 @@ describe("cloud MCP endpoint", () => {
         env,
       );
       assert.equal(projectResponse.status, 200);
+      assert.equal(projectResponse.headers.get("cache-control"), "private, no-store");
       const projectBody = await jsonBody(projectResponse);
       const project = projectBody.project as Record<string, unknown>;
       const projectCollections = project.collections as Array<Record<string, unknown>>;
       assert.equal(projectCollections.some((collection) => (
         (collection.sessions as Array<Record<string, unknown>>).some((session) => session.id === "session_mcp")
       )), true);
+
+      const collectionResponse = await handleCloudApiRequest(
+        new Request(`https://pinar.test/api/public/collections/collection_mcp?${tokenQuery(collectionToken)}`),
+        env,
+      );
+      assert.equal(collectionResponse.status, 200);
+      assert.equal(collectionResponse.headers.get("cache-control"), "private, no-store");
+      assert.equal((await jsonBody(collectionResponse)).ok, true);
+
+      // PIN-139: the token-authorized JSON never caches, and neither does its
+      // 404 — a browser that kept it would hide a later publish.
+      const missingPublicProject = await handleCloudApiRequest(
+        new Request(`https://pinar.test/api/public/projects/project_missing?${tokenQuery(projectToken)}`),
+        env,
+      );
+      assert.equal(missingPublicProject.status, 404);
+      assert.equal(missingPublicProject.headers.get("cache-control"), "private, no-store");
+      const missingPublicCollection = await handleCloudApiRequest(
+        new Request(`https://pinar.test/api/public/collections/collection_missing?${tokenQuery(projectToken)}`),
+        env,
+      );
+      assert.equal(missingPublicCollection.status, 404);
+      assert.equal(missingPublicCollection.headers.get("cache-control"), "private, no-store");
 
       const nestedApi = await handleCloudApiRequest(
         new Request(`https://pinar.test/api/sessions/session_mcp?${tokenQuery(projectToken)}`),
@@ -636,6 +663,9 @@ describe("cloud MCP endpoint", () => {
           ? await handleCloudApiRequest(new Request(`https://pinar.test${path}`), env)
           : await handleCloudPublicRequest(new Request(`https://pinar.test${path}`), env);
         assert.equal(hidden.status, 404);
+        if (path.startsWith("/api/public/")) {
+          assert.equal(hidden.headers.get("cache-control"), "private, no-store");
+        }
       }
     } finally {
       db.close();
