@@ -1082,6 +1082,71 @@ describe("cloud shot ownership and server-owned byte size (PIN-137)", () => {
     assert.deepEqual(listed.sessions, []);
   });
 
+  test("a shot 404 is never cached, whichever branch answers it (PIN-139 B)", async () => {
+    await withDatabase(async (db, env, bucket) => {
+      cookies.set("a", await accountCookie(db, "usr_a", "a@example.test", `pws_${"c".repeat(43)}`));
+      insertProject(db, "proj_404_a", "usr_a");
+      insertCollection(db, "coll_404_a", "proj_404_a", "usr_a");
+
+      // No row at all: the early not-found branch.
+      const unknown = await handleCloudPublicRequest(
+        new Request("https://pinar.test/shots/not_uploaded_01.png"), env,
+      );
+      assert.equal(unknown.status, 404);
+      assert.equal(unknown.headers.get("cache-control"), "no-store", "an unknown shot is not cacheable");
+
+      // An explicit agent key that does not resolve: the same early branch.
+      const badKey = await handleCloudPublicRequest(
+        new Request("https://pinar.test/shots/not_uploaded_01.png", {
+          headers: { authorization: `Bearer pak_${"z".repeat(43)}` },
+        }),
+        env,
+      );
+      assert.equal(badKey.status, 404);
+      assert.equal(badKey.headers.get("cache-control"), "no-store", "a refused key is not cacheable");
+
+      // The route's filename gate.
+      const notPng = await handleCloudPublicRequest(
+        new Request("https://pinar.test/shots/not_uploaded_01.webp"), env,
+      );
+      assert.equal(notPng.status, 404);
+      assert.equal(notPng.headers.get("cache-control"), "no-store", "a non-PNG name is not cacheable");
+
+      // A row that exists but names another session's shot: the ownership 404.
+      insertLegacyReference(db, "legacy_404_a", "usr_a", "other_shot_404", 0);
+      const notOwned = await handleCloudPublicRequest(
+        new Request("https://pinar.test/shots/legacy_404_a.png", { headers: { cookie: accountCookieFor(env, "a") } }),
+        env,
+      );
+      assert.equal(notOwned.status, 404);
+      assert.equal(notOwned.headers.get("cache-control"), "no-store", "the ownership 404 is not cacheable");
+
+      // An owned row whose object is missing: the JSON 404.
+      insertLegacyReference(db, "missing_object_404", "usr_a", "missing_object_404", 0);
+      const missing = await handleCloudPublicRequest(
+        new Request("https://pinar.test/shots/missing_object_404.png", { headers: { cookie: accountCookieFor(env, "a") } }),
+        env,
+      );
+      assert.equal(missing.status, 404);
+      assert.deepEqual(await jsonBody(missing), { error: "shot not found" });
+      assert.equal(missing.headers.get("cache-control"), "no-store", "a missing object is not cacheable");
+
+      // A valid agent key whose scopes do not cover the session: the scope 404.
+      cookies.set("b", await accountCookie(db, "usr_b", "b@example.test", `pws_${"d".repeat(43)}`));
+      insertLegacyReference(db, "scoped_out_404_b", "usr_b", "scoped_out_404_b", 0);
+      db.query(
+        "INSERT INTO agent_api_keys (id, account_id, name, token_hash, token_prefix, resource_type, resource_id, permission, scopes, expires_at, created_at) "
+        + "VALUES ('key_b_comments', 'usr_b', 'B comments key', ?, ?, 'account', NULL, 'read', ?, ?, ?)",
+      ).run(await sha256(MCP_TOKEN_B), MCP_TOKEN_B.slice(0, 12), JSON.stringify(["comments:read"]), LATER, NOW);
+      const scopedOut = await handleCloudPublicRequest(
+        new Request("https://pinar.test/shots/scoped_out_404_b.png", { headers: { authorization: `Bearer ${MCP_TOKEN_B}` } }),
+        env,
+      );
+      assert.equal(scopedOut.status, 404);
+      assert.equal(scopedOut.headers.get("cache-control"), "no-store", "a key without read scope is not cacheable");
+    });
+  });
+
   test("a token-authorized response is never publicly cacheable (D1)", async () => {
     await withDatabase(async (db, env, bucket) => {
       cookies.set("a", await accountCookie(db, "usr_a", "a@example.test", `pws_${"c".repeat(43)}`));
