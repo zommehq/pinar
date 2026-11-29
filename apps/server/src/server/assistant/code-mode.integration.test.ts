@@ -44,6 +44,21 @@ async function runScript(set: ToolSet, js: string): Promise<Record<string, unkno
   return JSON.parse(output.data.slice("<dados>".length, -"</dados>".length)) as Record<string, unknown>;
 }
 
+async function runScriptError(set: ToolSet, js: string): Promise<Record<string, unknown>> {
+  const entry = set.pinar_execute as { execute(input: unknown, options: unknown): Promise<unknown> };
+  let thrown: unknown;
+  try {
+    await entry.execute({ js }, { abortSignal: new AbortController().signal });
+    throw new Error("a failed script must throw");
+  } catch (caught) {
+    thrown = caught;
+  }
+  const message = thrown instanceof Error ? thrown.message : String(thrown);
+  const match = /^<dados>(.*)<\/dados>$/s.exec(message);
+  assert.ok(match, `the error is wrapped in <dados>: ${message.slice(0, 120)}`);
+  return JSON.parse(match[1]!) as Record<string, unknown>;
+}
+
 describe("assistant code mode with the real executor and write buffer", () => {
   test("one pinar_execute call pages through 67 sessions and returns an aggregate", async () => {
     const calls: Array<{ args: Record<string, unknown>; name: string }> = [];
@@ -96,7 +111,7 @@ describe("assistant code mode with the real executor and write buffer", () => {
   test("a script that fails after a write proposes nothing", async () => {
     const sink = recordingSink();
     const set = buildAssistantToolSet({ codeMode: true, host: pagedHost([]), kinds: ["read", "write"], proposals: sink, surface: "local" });
-    const payload = await runScript(set, `
+    const payload = await runScriptError(set, `
       await pinar.moveSession({ collectionId: "c-design", sessionId: "s1" });
       throw new Error("boom");
     `);
@@ -118,7 +133,7 @@ describe("assistant code mode with the real executor and write buffer", () => {
     assert.equal((probe.result as { process: string }).process, "undefined");
     assert.notEqual((probe.result as { fs: string }).fs, "loaded");
     // With a read-only catalog a write name is not a capability: the call fails.
-    const write = await runScript(set, `await pinar.moveSession({ collectionId: "c-design", sessionId: "s1" }); return "moved";`);
+    const write = await runScriptError(set, `await pinar.moveSession({ collectionId: "c-design", sessionId: "s1" }); return "moved";`);
     assert.equal(write.status, "error");
     assert.equal((write.error as { code: string }).code, "invalid_call");
     assert.equal(sink.proposals.length, 0);

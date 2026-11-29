@@ -144,10 +144,26 @@ function stringAt(value: unknown, path: string): string | undefined {
   return typeof cursor === "string" ? cursor : undefined;
 }
 
-function stringPaths(value: unknown, prefix = ""): string[] {
-  if (typeof value === "string") return prefix ? [prefix] : [];
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return [];
-  return Object.entries(value).flatMap(([key, child]) => stringPaths(child, prefix ? `${prefix}.${key}` : key));
+// Fields the next step needs to identify the outcome and drive the branch
+// it was given: the top-level status, the error's code, the proposal's
+// status and id, and the writes-refused reason. They are reserved in the
+// budget and never cut. Everything else is a variable text — result,
+// summary, message, diagnostics — and may be cut to fit.
+const CONTROL_FIELD_LEAVES = new Set(["status", "code", "id", "reason"]);
+
+// The variable-text string paths of a payload: any string whose leaf is not
+// a control field. Arrays and non-string values are walked, not cut; the
+// truncation happens on whole strings.
+function cuttableStringPaths(value: unknown, prefix: string, acc: string[]): void {
+  if (typeof value === "string") {
+    if (prefix !== "") {
+      const leaf = prefix.slice(prefix.lastIndexOf(".") + 1);
+      if (!CONTROL_FIELD_LEAVES.has(leaf)) acc.push(prefix);
+    }
+    return;
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+  for (const [key, child] of Object.entries(value)) cuttableStringPaths(child, prefix ? `${prefix}.${key}` : key, acc);
 }
 
 // A shallow copy along one path: the payload's other state fields stay put.
@@ -174,13 +190,13 @@ function withStringAt(payload: Record<string, unknown>, path: string, replacemen
 function codeModeDataResult(payload: Record<string, unknown>) {
   const json = JSON.stringify(payload);
   if (escapedLength(json) <= ASSISTANT_TOOL_DATA_MAX) return dataResult(json);
-  const state = { ...payload };
-  delete state.result;
   const result = typeof payload.result === "string" ? payload.result : (JSON.stringify(payload.result) ?? "");
   let working: Record<string, unknown> = { ...payload, result };
   const fits = (candidate: Record<string, unknown>) => escapedLength(JSON.stringify(candidate)) <= ASSISTANT_TOOL_DATA_MAX;
+  const paths: string[] = [];
+  cuttableStringPaths(working, "", paths);
   let truncated = false;
-  for (const path of ["result", ...stringPaths(state)]) {
+  for (const path of [...new Set(paths)]) {
     if (fits(working)) break;
     const original = stringAt(working, path);
     if (original === undefined) continue;
@@ -201,15 +217,35 @@ function codeModeDataResult(payload: Record<string, unknown>) {
   }
   if (!fits(working)) {
     // A pathological state cannot be fitted by shortening strings; keep a
-    // valid envelope whose status and state keys still name the outcome.
-    const minimal: Record<string, unknown> = { result: "", status: payload.status };
+    // valid envelope whose control fields still name the outcome, and drop
+    // the variable texts that cannot fit. The minimal envelope goes through
+    // the same capped escape, so it never exceeds the budget either.
+    const minimal: Record<string, unknown> = { status: payload.status };
+    if (typeof payload.result === "string") minimal.result = "";
+    if (Array.isArray(payload.problems)) minimal.problems = payload.problems;
     for (const key of ["error", "proposal", "writesRefused"]) {
-      if (payload[key] !== undefined) minimal[key] = key === "error" ? { code: "script_error", message: TOOL_FAILED_MESSAGE } : {};
+      const state = payload[key];
+      if (state === null || typeof state !== "object" || Array.isArray(state)) continue;
+      const kept: Record<string, unknown> = {};
+      for (const [subKey, subValue] of Object.entries(state as Record<string, unknown>)) {
+        if (typeof subValue === "string" && CONTROL_FIELD_LEAVES.has(subKey)) kept[subKey] = subValue;
+      }
+      if (key === "error" || key === "writesRefused") kept.message = TOOL_FAILED_MESSAGE;
+      minimal[key] = kept;
     }
     return { ...dataResult(JSON.stringify(minimal)), truncated: true };
   }
   const bounded = dataResult(JSON.stringify(working));
   return { ...bounded, truncated: truncated || bounded.truncated };
+}
+
+// The two tool errors the assistant delivers: the schema refusal and the
+// executor failure share one envelope — the same escaped, length-limited
+// <dados> block as a normal result — so a diagnostic built from third-party
+// content cannot inject markup. The caller throws it; the SDK carries the
+// part as an error state and the trace renders it as failed.
+function codeModeErrorEnvelope(payload: Record<string, unknown>): string {
+  return codeModeDataResult(payload).data;
 }
 
 // One pinar_pins_search hit as the model sees it (contract §3.1): the pin
@@ -376,7 +412,9 @@ function buildCodeModeToolSet(input: AssistantToolSetInput, sink: AssistantPropo
     inputSchema: jsonSchema(toolSchema(def)),
     execute: async (args, options) => {
       const problems = assistantExtraToolProblems(def, args);
-      if (problems.length > 0) return { problems, status: "invalid_arguments" };
+      if (problems.length > 0) {
+        throw new Error(codeModeErrorEnvelope({ problems, status: "invalid_arguments" }));
+      }
       const { js } = args as { js: string };
       const catalog = assistantCodeModeCatalog({
         kinds: input.kinds,
@@ -429,13 +467,13 @@ function buildCodeModeToolSet(input: AssistantToolSetInput, sink: AssistantPropo
       } catch {
         // The real executor and buffer land in other slices; until then (and
         // on any unexpected throw) no write reaches the sink.
-        return dataResult(JSON.stringify({
+        throw new Error(codeModeErrorEnvelope({
           error: { code: "script_error" as CodeModeErrorCode, message: TOOL_FAILED_MESSAGE },
           status: "error",
         }));
       }
       if (run.status !== "ok") {
-        return codeModeDataResult({ error: { code: run.code, message: run.message }, status: "error" });
+        throw new Error(codeModeErrorEnvelope({ error: { code: run.code, message: run.message }, status: "error" }));
       }
       const payload: Record<string, unknown> = { result: run.value, status: "ok" };
       const decision = buffer.finalize();

@@ -5,7 +5,7 @@
 import { McpToolError, type McpProtocolHandlers, type McpToolDefinition } from "../mcp-protocol";
 import { catalogFromEntries, catalogFromTools, type CodeModeSurface } from "./catalog";
 import { outputTypeFor } from "./output-types";
-import { CODE_MODE_MAX_WRITES, runPinarCode, type CodeModeHost } from "./executor";
+import { CODE_MODE_MAX_WRITES, runPinarCode, type CodeModeHost, type CodeModeRunResult } from "./executor";
 
 const SEARCH_NAME = "pinar.search";
 const EXECUTE_NAME = "pinar.execute";
@@ -62,6 +62,20 @@ const LOCAL_EXECUTE_TOOL: McpToolDefinition = {
 
 function unknownTool(): McpToolError {
   return new McpToolError("Unknown tool", { code: "NOT_FOUND", key: "errors.mcp.unknownTool" });
+}
+
+// A script failure is a failure of the call, not a successful result: it
+// throws with the executor's bounded diagnostic, so the protocol renders an
+// isError result and the audit records the failure. The content carries
+// every field the normal error value carried — status, code, message,
+// hostCalls and writes (when the surface runs with a write budget) — so an
+// agent can still see which writes landed before the failure. Only the
+// message is bounded (the executor slices it); the counters and codes are
+// never cut.
+function scriptError(result: Extract<CodeModeRunResult, { status: "error" }>): McpToolError {
+  const content: Record<string, unknown> = { code: result.code, hostCalls: result.hostCalls, message: result.message, status: "error" };
+  if (result.writes !== undefined) content.writes = result.writes;
+  return new McpToolError(JSON.stringify(content));
 }
 
 // The MCP protocol caches its server by the identity of the tools array.
@@ -147,9 +161,13 @@ export function codeModeMcpHandlers(input: {
             if (!catalog.entries.some((entry) => entry.kind === "write" && entry.mcpName === mcpName)) throw unknownTool();
             return { ok: true, value: await scriptCallTool(mcpName, callArgs, signal) };
           };
-          return run({ js, catalog, host, abortSignal: deadlineSignal, limits: { maxWrites: CODE_MODE_MAX_WRITES } });
+          const result = await run({ js, catalog, host, abortSignal: deadlineSignal, limits: { maxWrites: CODE_MODE_MAX_WRITES } });
+          if (result.status !== "ok") throw scriptError(result);
+          return result;
         }
-        return run({ js, catalog, host });
+        const result = await run({ js, catalog, host });
+        if (result.status !== "ok") throw scriptError(result);
+        return result;
       }
 
       if (!directTools.some((tool) => tool.name === name)) throw unknownTool();

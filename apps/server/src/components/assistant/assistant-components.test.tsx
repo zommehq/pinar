@@ -1740,6 +1740,35 @@ describe("assistant live Trace (only while the chat works)", () => {
     }
   });
 
+  test("a failed pinar_execute step renders as failed, never as done", () => {
+    const executePart = (toolCallId: string, state: string) => ({
+      input: { js: "SECRET_SCRIPT" },
+      ...(state === "output-error" ? { errorText: "SECRET_ERROR_TEXT" } : {}),
+      state,
+      toolCallId,
+      toolName: "pinar_execute",
+      type: "dynamic-tool",
+    }) as unknown as TestMessage["parts"][number];
+    const failed = [
+      userMessage("u1", "?"),
+      { id: "a1", parts: [executePart("c1", "output-error")], role: "assistant" },
+    ] as TestMessage[];
+    expect(assistantTurnTraceSteps(failed)).toEqual([
+      { id: "a1:c1", label: "assistant.step.execute", status: "error" },
+    ]);
+    const markup = renderToStaticMarkup(createElement(AssistantLiveTrace, {
+      current: "assistant.working",
+      description: null,
+      steps: assistantTurnTraceSteps(failed),
+      t,
+    }));
+    expect(markup).toMatch(/data-status="error"(?:(?!data-status=").)*data-icon="circle-alert"/);
+    expect(markup).toContain("assistant.stepFailed");
+    for (const leak of ["pinar_execute", "SECRET_SCRIPT", "SECRET_ERROR_TEXT"]) {
+      expect(markup).not.toContain(leak);
+    }
+  });
+
   test("consecutive steps with the same label and status render one row with a muted count", () => {
     const steps = [
       ...Array.from({ length: 12 }, (_, index) => ({
