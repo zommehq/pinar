@@ -104,9 +104,17 @@ describe("Releases page rendering", () => {
 
   test("keeps the tag detail route on published tags only", () => {
     const latest = defaultReleaseContent.releases[0];
+    // The markup is HTML: compare with the title as React escapes it, so
+    // copy with an apostrophe or ampersand does not fail the check.
+    const escapedTitle = latest.title
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#x27;");
     expect(
       renderPage(createElement(ReleaseDetailPage, { version: latest.tag.slice(1) })),
-    ).toContain(latest.title);
+    ).toContain(escapedTitle);
     expect(
       renderPage(createElement(ReleaseDetailPage, { version: "upcoming" })),
     ).toContain(defaultReleaseContent.ui.releaseNotFound);
