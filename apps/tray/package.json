@@ -1,6 +1,6 @@
 {
 	"name": "@pinar/tray",
 	"private": true,
-	"version": "0.11.0-rc.5",
+	"version": "0.11.0",
 	"type": "module"
 }
