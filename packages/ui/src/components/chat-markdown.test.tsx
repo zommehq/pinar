@@ -12,7 +12,7 @@ for (const icon of ["check", "copy"]) {
   }));
 }
 
-const { ChatMarkdown } = await import("./chat-markdown.js");
+const { ChatMarkdown, chatMarkdownText } = await import("./chat-markdown.js");
 
 /**
  * `chat-markdown.tsx`: o teste estático cobre o que roda sem DOM —
@@ -160,5 +160,58 @@ describe("chat-markdown", () => {
       <ChatMarkdown markdown={"linha um\n\nlinha dois"} className="extra" />,
     );
     expect(html).toMatch(/class="[^"]*space-y-3[^"]*extra/);
+  });
+});
+
+/**
+ * A projeção de texto é o que a comparação de uma pergunta na thread usa:
+ * precisa bater exatamente com o texto desenhado (mesma lista de plugins,
+ * mesmas regras de aplainamento) — strikethrough, tabelas, task lists e
+ * autolinks são GFM, e CommonMark simples não pode mudar.
+ */
+describe("chatMarkdownText", () => {
+  const renderedText = (markdown: string) =>
+    renderToStaticMarkup(<ChatMarkdown markdown={markdown} />)
+      // O kit do ScrollArea emite um <style> com a classe de rolagem do
+      // viewport: CSS de harness, não texto visível.
+      .replace(/<style[\s\S]*?<\/style>/g, "")
+      .replace(/<[^>]*>/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const projectedText = (markdown: string) =>
+    chatMarkdownText(markdown).replace(/\s+/g, " ").trim();
+
+  it("strikethrough: o texto da projeção é o texto renderizado", () => {
+    const markdown = "Which ~~collection~~?";
+    expect(chatMarkdownText(markdown)).toBe("Which collection?");
+    expect(projectedText(markdown)).toBe(renderedText(markdown));
+  });
+
+  it("strikethrough dentro de frases: o texto da projeção é o texto renderizado", () => {
+    const markdown = "I have one detail. Which ~~collection~~?";
+    expect(projectedText(markdown)).toBe(renderedText(markdown));
+    expect(projectedText(markdown)).toBe("I have one detail. Which collection?");
+  });
+
+  it("task list: o texto da projeção é o texto renderizado", () => {
+    const markdown = "- [x] done\n- [ ] pending";
+    expect(projectedText(markdown)).toBe(renderedText(markdown));
+  });
+
+  it("tabela: o texto da projeção é o texto renderizado", () => {
+    const markdown = "| Name | Value |\n|------|-------|\n| alpha | 1 |";
+    expect(projectedText(markdown)).toBe(renderedText(markdown));
+  });
+
+  it("autolink: o texto da projeção é o texto renderizado", () => {
+    const markdown = "see https://example.com/docs for details";
+    expect(chatMarkdownText(markdown)).toBe("see https://example.com/docs for details");
+    expect(projectedText(markdown)).toBe(renderedText(markdown));
+  });
+
+  it("CommonMark simples (CommonMark sem plugin) não muda", () => {
+    const markdown = "**bold** and `code` and [link](https://example.com)";
+    expect(chatMarkdownText(markdown)).toBe("bold and code and link");
+    expect(projectedText(markdown)).toBe(renderedText(markdown));
   });
 });

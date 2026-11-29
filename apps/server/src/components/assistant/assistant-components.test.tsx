@@ -1054,6 +1054,7 @@ describe("assistant messages with proposals and asks", () => {
     ["link", "I have one detail. Which [collection](https://example.test/)?"],
     ["code", "I have one detail. Which `collection`?"],
     ["heading, case and whitespace", "I have one detail.\n\n### WHICH   collection?"],
+    ["strikethrough", "Which ~~collection~~?"],
   ]) {
     test(`a question already visible in Markdown ${format} appears once`, () => {
       const markup = renderToStaticMarkup(createElement(AssistantMessages, {
