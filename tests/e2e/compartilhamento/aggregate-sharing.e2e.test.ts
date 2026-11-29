@@ -2,6 +2,14 @@ import { expect, test, type Page } from "@playwright/test";
 import { installClipboardHarness, readClipboardHarness } from "../helpers/ui";
 
 const createdAt = "2026-08-18T00:00:00.000Z";
+const VALID_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+// Everything the collection test creates in the shared e2e PINAR_HOME,
+// deleted in afterEach the way the workspace specs do.
+const run = Date.now().toString(36);
+const createdSessions: string[] = [];
+const createdCollections: string[] = [];
+const createdProjects: string[] = [];
 
 function session(id: string, title: string, position: number, pinCount: number) {
   return {
@@ -46,42 +54,66 @@ async function installSessionRoutes(page: Page, sessions: ReturnType<typeof sess
   }
 }
 
+// One POST from the page, the way the workspace and the capture send it.
+async function postFromPage<T>(page: Page, path: string, body: unknown): Promise<T> {
+  return page.evaluate(async ({ body, path }) => {
+    const response = await fetch(path, {
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    if (!response.ok) throw new Error(`${path} answered ${response.status}`);
+    return response.json();
+  }, { body, path });
+}
+
+test.afterEach(async ({ request }) => {
+  const leftovers: string[] = [];
+  for (const id of createdSessions.splice(0)) {
+    const response = await request.delete(`/api/history/${encodeURIComponent(id)}`);
+    if (![200, 404].includes(response.status())) leftovers.push(`session ${id}: answered ${response.status()}`);
+  }
+  for (const id of createdCollections.splice(0)) {
+    const response = await request.delete(`/api/collections/${encodeURIComponent(id)}`);
+    if (response.status() !== 200) leftovers.push(`collection ${id}: answered ${response.status()}`);
+  }
+  for (const id of createdProjects.splice(0)) {
+    const response = await request.delete(`/api/projects/${encodeURIComponent(id)}`);
+    if (response.status() !== 200) leftovers.push(`project ${id}: answered ${response.status()}`);
+  }
+  expect(leftovers, "cleanup left these behind").toEqual([]);
+});
+
 test("collection aggregate preserves order, navigation, Markdown and live membership", async ({ page }) => {
   await installClipboardHarness(page);
-  const first = session("capture-first", "First capture", 0, 1);
-  const second = session("capture-second", "Second capture", 1, 2);
-  const third = session("capture-third", "Third capture", 2, 3);
-  let afterMove = false;
-  await installSessionRoutes(page, [first, second, third]);
-  await page.route("**/api/public/collections/review-collection", (route) => route.fulfill({
-    json: {
-      collection: collection(
-        "review-collection",
-        "Review collection",
-        0,
-        afterMove ? [first, third] : [first, second, third],
-      ),
-    },
-  }));
-  await page.route("**/c/review-collection.md", (route) => route.fulfill({
-    body: [
-      "# Review collection",
-      "",
-      "## First capture",
-      "https://example.test/capture-first",
-      "",
-      "## Second capture",
-      "https://example.test/capture-second",
-      "",
-      "## Third capture",
-      "https://example.test/capture-third",
-    ].join("\n"),
-    contentType: "text/markdown",
-  }));
+  const label = `${run} aggregate`;
+  const prefix = `e2e_aggregate_${run}`;
+  await page.goto("/");
+  const { project } = await postFromPage<{ project: { id: string; name: string } }>(page, "/api/projects", { name: `Review ${label}` });
+  createdProjects.push(project.id);
+  const { collection: reviewCollection } = await postFromPage<{ collection: { id: string; name: string } }>(page, `/api/projects/${project.id}/collections`, { name: `Review collection ${label}` });
+  createdCollections.push(reviewCollection.id);
+  const { collection: archiveCollection } = await postFromPage<{ collection: { id: string; name: string } }>(page, `/api/projects/${project.id}/collections`, { name: `Archive ${label}` });
+  createdCollections.push(archiveCollection.id);
+  const captures = [
+    { id: `${prefix}_capture_first`, title: "First capture" },
+    { id: `${prefix}_capture_second`, title: "Second capture" },
+    { id: `${prefix}_capture_third`, title: "Third capture" },
+  ];
+  for (const capture of captures) {
+    createdSessions.push(capture.id);
+    await postFromPage(page, "/api/shots", {
+      collectionId: reviewCollection.id,
+      id: capture.id,
+      image: VALID_PNG,
+      page: { title: capture.title, url: `https://example.test/${capture.id}` },
+      pins: [{ comment: `${capture.title} pin`, kind: "element" }],
+    });
+  }
 
-  await page.goto("/c/review-collection");
+  await page.goto(`/c/${reviewCollection.id}`);
 
-  await expect(page.getByRole("heading", { name: "Review collection" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: reviewCollection.name })).toBeVisible();
   await expect(page.getByText("3 sessions", { exact: true })).toBeVisible();
   await expect(page.locator('[data-slot="card-title"]')).toHaveText([
     "First capture",
@@ -89,20 +121,23 @@ test("collection aggregate preserves order, navigation, Markdown and live member
     "Third capture",
   ]);
 
-  await page.getByRole("link", { name: "Open" }).nth(1).click();
-  await expect(page).toHaveURL(/\/v\/capture-second$/);
+  await page.getByRole("link", { exact: true, name: "Open" }).nth(1).click();
+  // Local mode opens the captured session in the workspace chrome (2545e7a):
+  // /v/<id> redirects to /app?session=<id>.
+  await expect(page).toHaveURL(new RegExp(`/app\\?session=${captures[1].id}$`));
   await expect(page.getByRole("heading", { name: "Second capture" })).toBeVisible();
   await page.goBack();
-  await expect(page.getByRole("heading", { name: "Review collection" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: reviewCollection.name })).toBeVisible();
 
   await page.getByRole("button", { name: "Copy Markdown" }).click();
   await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
   const copied = await readClipboardHarness(page);
   expect(copied.indexOf("First capture")).toBeLessThan(copied.indexOf("Second capture"));
   expect(copied.indexOf("Second capture")).toBeLessThan(copied.indexOf("Third capture"));
-  expect(copied).not.toContain("Foreign account capture");
 
-  afterMove = true;
+  // Move the second capture out of the collection through the real move route.
+  const moved = await postFromPage<{ ok?: boolean }>(page, `/api/sessions/${encodeURIComponent(captures[1].id)}/move`, { collectionId: archiveCollection.id });
+  expect(moved.ok).toBe(true);
   await page.reload();
   await expect(page.getByText("2 sessions", { exact: true })).toBeVisible();
   await expect(page.locator('[data-slot="card-title"]')).toHaveText(["First capture", "Third capture"]);
@@ -161,8 +196,10 @@ test("project aggregate preserves hierarchy, authentic cards, live links and emp
   await expect(page.getByText("2 pins", { exact: true })).toBeVisible();
   await expect(page.getByText("No sessions in this collection.", { exact: true })).toBeVisible();
 
-  await page.getByRole("link", { name: "Open" }).nth(1).click();
-  await expect(page).toHaveURL(/\/v\/project-second$/);
+  await page.getByRole("link", { exact: true, name: "Open" }).nth(1).click();
+  // Local mode opens the captured session in the workspace chrome (2545e7a):
+  // /v/<id> redirects to /app?session=<id>.
+  await expect(page).toHaveURL(/\/app\?session=project-second$/);
   await expect(page.getByRole("heading", { name: "Project second" })).toBeVisible();
   await page.goBack();
   await expect(page.locator("main h2")).toHaveText(["Review", "Empty follow-up"]);

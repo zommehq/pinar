@@ -308,6 +308,39 @@ describe("local TanStack API", () => {
     assert.notEqual(inInbox.session.collectionId, review);
   });
 
+  test("serves GET /api/collections/:id with the same shape as the public route", async () => {
+    const post = (path: string, body: unknown) => request(path, {
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    const project = (await jsonBody(await post("/api/projects", { name: "Filing" }))).project as { id: string };
+    const collection = (await jsonBody(await post(`/api/projects/${project.id}/collections`, { name: "Review" }))).collection as { id: string };
+    assert.equal((await request("/api/shots", {
+      body: JSON.stringify({
+        collectionId: collection.id,
+        id: "local_aggregate_unit",
+        image: VALID_PNG,
+        page: { title: "Aggregate session", url: "https://example.test/aggregate" },
+        pins: [{ comment: "Aggregate pin", kind: "element" }],
+      }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    })).status, 201);
+
+    const found = await jsonBody(await request(`/api/collections/${collection.id}`));
+    assert.equal(found.ok, true);
+    assert.ok(isRecord(found.collection));
+    assert.equal(found.collection.id, collection.id);
+    assert.equal(found.collection.name, "Review");
+    assert.ok(Array.isArray(found.collection.sessions));
+    assert.equal(found.collection.sessions.length, 1);
+    assert.equal(found.collection.sessions[0].id, "local_aggregate_unit");
+
+    const missing = await request("/api/collections/missing_collection");
+    assert.equal(missing.status, 404);
+  });
+
   test("falls back to captureDestination when a shot omits a collection", async () => {
     const defaults = await jsonBody(await request("/api/preferences"));
     assert.deepEqual(defaults, {

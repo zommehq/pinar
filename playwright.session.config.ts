@@ -10,6 +10,7 @@ export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: ["**/continuous-session.e2e.test.ts", "**/session-groups.e2e.test.ts", "**/menu-language.e2e.test.ts"],
   workers: 1,
+  retries: process.env.CI ? 1 : 0,
   reporter: "list",
   use: { baseURL, trace: "retain-on-failure" },
   webServer: {

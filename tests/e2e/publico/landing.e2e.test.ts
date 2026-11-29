@@ -8,7 +8,7 @@ test("landing card icons inherit their title color and remain compact", async ({
   for (const title of [
     "Pin what matters",
     "Preserve the context",
-    "Hand it to AI",
+    "Agents work with MCP",
     "Private by default",
   ]) {
     const heading = page.getByRole("heading", { name: title, exact: true });

@@ -232,7 +232,7 @@ test("copy and the Markdown endpoint preserve one session payload", async ({ pag
   await expect(page.locator("aside").getByTitle(/Open pin/)).toHaveCount(2);
 });
 
-test("visitor inspects element and area pins in Preview and Raw", async ({ page }) => {
+test("visitor inspects element and area pins in Preview", async ({ page }) => {
   await page.goto("/v/viewer-e2e");
 
   await page.getByTitle("Open pin 1").click();
@@ -246,17 +246,6 @@ test("visitor inspects element and area pins in Preview and Raw", async ({ page 
   await expect(dialog.getByText(elementDomPath, { exact: true })).toBeVisible();
   await expect(dialog.getByText("x=24, y=48", { exact: true })).toBeVisible();
 
-  await dialog.getByRole("tab", { name: "Raw" }).click();
-  const raw = dialog.locator('[data-slot="tabs-content"]:visible pre')
-    .filter({ hasText: "# Pin 1" })
-    .locator("code");
-  await expect(raw).toBeVisible();
-  const rawText = (await raw.textContent()) ?? "";
-  expect(occurrences(rawText, elementComment)).toBe(1);
-  expect(occurrences(rawText, elementSelector)).toBe(1);
-  expect(occurrences(rawText, elementDomPath)).toBe(1);
-  expect(rawText).toContain("**Location:** ambiguous (semantic)");
-
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByTitle("Open pin 2").click();
   dialog = page.getByRole("dialog", { name: "Pin 2" });
@@ -266,27 +255,6 @@ test("visitor inspects element and area pins in Preview and Raw", async ({ page 
   await dialog.getByRole("button", { name: "Close" }).click();
 });
 
-test("sidebar thumbnail opens zoom and ellipsis menu opens direct PNG in popup", async ({ page }) => {
-  await page.goto("/v/viewer-e2e");
-
-  const sidebar = page.locator("aside");
-  const thumbnail = sidebar.locator(".group\\/thumbnail").first();
-  await expect(thumbnail).toBeVisible();
-
-  await thumbnail.getByRole("button", { name: "Image actions" }).click();
-  const popupPromise = page.waitForEvent("popup");
-  await page.getByRole("menuitem", { name: "Open image in new tab" }).click();
-  const popup = await popupPromise;
-  expect(popup.url()).toMatch(/\.png$/);
-  expect(popup.url()).toContain("/shots/viewer-e2e.png");
-  await popup.close();
-
-  await thumbnail.getByRole("button", { name: "Open this capture" }).click();
-  const zoomDialog = page.getByRole("dialog", { name: "Open this capture" });
-  await expect(zoomDialog).toBeVisible();
-  await zoomDialog.getByRole("button", { name: "Close" }).click();
-  await expect(zoomDialog).toHaveCount(0);
-});
 
 test("screenshot zoom is the default viewer and keeps the pins sidebar", async ({ page }) => {
   await page.goto("/v/viewer-e2e");

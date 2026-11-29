@@ -978,6 +978,10 @@ async function routeLocalApi(request: Request): Promise<Response> {
     return deleted ? json({ deleted, ok: true }) : json({ error: "protected or not found" }, 409);
   }
   const collectionMatch = path.match(/^\/api\/collections\/([^/]+)$/);
+  if (collectionMatch && method === "GET") {
+    const collection = publicCollection(decodeURIComponent(collectionMatch[1]), url.origin);
+    return collection ? json({ collection, ok: true }) : json({ error: "not found" }, 404);
+  }
   if (collectionMatch && method === "PATCH") {
     const body = await readJson(request);
     const name = normalizedName(body);
