@@ -1,5 +1,4 @@
-import { isValidElement, useEffect, useMemo, useState, type ReactNode } from "react";
-import Markdown from "react-markdown";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Bubble,
   BubbleContent,
@@ -9,6 +8,7 @@ import {
   MessageActions,
   MessageAction,
   ChatMarkdown,
+  chatMarkdownText,
   Message,
   MessageContent,
 } from "@pinar/ui";
@@ -239,16 +239,6 @@ function StoredErrorNotice({
   );
 }
 
-function markdownNodeText(node: ReactNode): string {
-  if (typeof node === "string") return node;
-  if (Array.isArray(node)) return node.map(markdownNodeText).join("");
-  if (!isValidElement<{ alt?: string; children?: ReactNode }>(node)) return "";
-  if (node.type === "br") return " ";
-  // ChatMarkdown displays the alternative text in place of an image.
-  if (node.type === "img") return node.props.alt ?? "";
-  return markdownNodeText(node.props.children);
-}
-
 function normalizeQuestionText(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
 }
@@ -260,7 +250,7 @@ function normalizeQuestionText(text: string): string {
 function AssistantAskText({ message, text }: { message: AssistantUIMessage; text: string }) {
   const ask = assistantMessageAsk(message);
   const answer = useMemo(() => ask === null || text === "" ? ""
-    : normalizeQuestionText(markdownNodeText(Markdown({ children: text }))), [ask === null, text]);
+    : normalizeQuestionText(chatMarkdownText(text)), [ask === null, text]);
   if (ask === null) return null;
   const questions = ask.questions.map(({ question }) => question)
     .filter((question) => !answer.includes(normalizeQuestionText(question)));
