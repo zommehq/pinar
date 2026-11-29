@@ -208,13 +208,20 @@ async function executeCodeMode(input: {
     },
   });
   // The builder publishes the execute tool with a { js: string } input schema.
+  // A failed run throws the escaped <dados> envelope; the harness reads it
+  // exactly like a result.
   const executeTool = tools[EXECUTE_TOOL_LLM_NAME] as Tool<{ js: string }, unknown>;
-  const toolReply = await executeTool.execute!({ js }, {
-    abortSignal,
-    context: undefined,
-    messages: [],
-    toolCallId: input.toolCallId,
-  });
+  let toolReply: unknown;
+  try {
+    toolReply = await executeTool.execute!({ js }, {
+      abortSignal,
+      context: undefined,
+      messages: [],
+      toolCallId: input.toolCallId,
+    });
+  } catch (caught) {
+    toolReply = { data: String(caught instanceof Error ? caught.message : caught) };
+  }
   const toolResult = isRecord(toolReply) ? toolReply : {};
   const escaped = { "&amp;": "&", "&lt;": "<", "&gt;": ">" } as const;
   // The returned data has already been serialized and escaped by the tool.

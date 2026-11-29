@@ -117,6 +117,15 @@ async function execute(js: string): Promise<CodeModeRunResult> {
   return JSON.parse(result.text) as CodeModeRunResult;
 }
 
+async function executeError(js: string): Promise<CodeModeRunResult> {
+  const result = await callTool("pinar.execute", { js });
+  assert.equal(result.response.status, 200);
+  assert.equal(result.isError, true, result.text);
+  const parsed = JSON.parse(result.text) as CodeModeRunResult;
+  assert.equal(parsed.status, "error");
+  return parsed;
+}
+
 async function seedSession(id: string) {
   const upload = await request("/api/shots", {
     body: JSON.stringify({
@@ -411,7 +420,14 @@ describe("local MCP endpoint", () => {
     delete process.env.PINAR_MCP_CODE_MODE;
     for (const attempts of [50, 51]) {
       const { id: projectId } = historyDatabase().createProject(`Budget ${attempts}`);
-      const result = await execute(`
+      const result = attempts === 50
+        ? await execute(`
+        for (let index = 0; index < ${attempts}; index++) {
+          await pinar.createCollection({ projectId: ${JSON.stringify(projectId)}, name: "Collection " + index });
+        }
+        return "done";
+      `)
+        : await executeError(`
         for (let index = 0; index < ${attempts}; index++) {
           await pinar.createCollection({ projectId: ${JSON.stringify(projectId)}, name: "Collection " + index });
         }
@@ -431,7 +447,7 @@ describe("local MCP endpoint", () => {
   test("a failed write preserves and reports the earlier completed write", async () => {
     delete process.env.PINAR_MCP_CODE_MODE;
     const { id: projectId } = historyDatabase().createProject("Failure project");
-    const result = await execute(`
+    const result = await executeError(`
       await pinar.createCollection({ projectId: ${JSON.stringify(projectId)}, name: "Kept" });
       await pinar.renameCollection({ collectionId: "missing", name: "Missing" });
       await pinar.createCollection({ projectId: ${JSON.stringify(projectId)}, name: "Never written" });

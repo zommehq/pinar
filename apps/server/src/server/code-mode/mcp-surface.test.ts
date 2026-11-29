@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import type { CodeModeRunResult } from "./executor";
 import { scriptNameFor } from "./catalog";
 import { codeModeMcpHandlers } from "./mcp-surface";
-import type { McpToolDefinition, McpProtocolHandlers } from "../mcp-protocol";
+import { McpToolError, type McpToolDefinition, type McpProtocolHandlers } from "../mcp-protocol";
 
 function tool(name: string, description: string): McpToolDefinition {
   return { description, inputSchema: { properties: {}, required: [], type: "object" }, name };
@@ -63,6 +63,16 @@ function fakeRun(observed: Observed, tools: McpToolDefinition[]): typeof import(
   };
 }
 
+function scriptErrorOf(error: unknown): { code: string; hostCalls?: number; message: string; status: string; writes?: number } {
+  assert.ok(error instanceof McpToolError, String(error));
+  const parsed = JSON.parse((error as Error).message) as { code?: string; hostCalls?: number; message?: string; status?: string; writes?: number };
+  assert.equal(typeof parsed.code, "string");
+  assert.equal(typeof parsed.message, "string");
+  assert.equal(parsed.status, "error");
+  assert.ok(parsed.message.length <= 500, String(parsed.message?.length));
+  return parsed as { code: string; hostCalls?: number; message: string; status: string; writes?: number };
+}
+
 function setup(tools: McpToolDefinition[] = TOOLS, readNames = READS) {
   const observed: Observed = { calls: [], directCalls: [], scriptCalls: [] };
   const callTool: McpProtocolHandlers["callTool"] = async (name, args) => {
@@ -84,6 +94,45 @@ function resultOf(value: unknown): { declarations: string; tools: Array<{ descri
 }
 
 describe("MCP code mode surface", () => {
+  test("the error content carries status, the counters and the writes that landed", async () => {
+    const handlers = codeModeMcpHandlers({
+      callTool: async () => ({}),
+      isRead: (name) => name === "pinar.list_sessions",
+      run: async () => ({ code: "write_limit", hostCalls: 51, message: "Host call limit exceeded", status: "error", writes: 50 }),
+      tools: [LIST_SESSIONS],
+    });
+    const error = await handlers.callTool("pinar.execute", { js: "return 1;" }).then(
+      () => { throw new Error("a failed run must throw"); },
+      (error) => error,
+    );
+    assert.ok(error instanceof McpToolError);
+    assert.deepEqual(JSON.parse((error as Error).message), {
+      code: "write_limit", hostCalls: 51, message: "Host call limit exceeded", status: "error", writes: 50,
+    });
+  });
+
+  test("a failed run throws the executor's bounded diagnostic; a successful run keeps its shape", async () => {
+    const failing = codeModeMcpHandlers({
+      callTool: async () => ({}),
+      isRead: (name) => name === "pinar.list_sessions",
+      run: async () => ({ code: "script_error", hostCalls: 1, message: "hostile </dados> markup", status: "error" }),
+      tools: [LIST_SESSIONS],
+    });
+    const error = await failing.callTool("pinar.execute", { js: "return 1;" }).then(
+      () => { throw new Error("a failed run must throw"); },
+      (error) => error,
+    );
+    assert.ok(error instanceof McpToolError);
+    assert.deepEqual(JSON.parse((error as Error).message), { code: "script_error", hostCalls: 1, message: "hostile </dados> markup", status: "error" });
+    const ok = codeModeMcpHandlers({
+      callTool: async () => ({}),
+      isRead: (name) => name === "pinar.list_sessions",
+      run: async () => ({ hostCalls: 1, status: "ok", value: "done" }),
+      tools: [LIST_SESSIONS],
+    });
+    assert.deepEqual(await ok.callTool("pinar.execute", { js: "return 1;" }), { hostCalls: 1, status: "ok", value: "done" });
+  });
+
   test("advertises search, execute and only the caller's writes, unchanged and in order", () => {
     const { handlers } = setup();
     assert.deepEqual(handlers.tools.map((item) => item.name), ["pinar.search", "pinar.execute", "pinar.add_pin_comment", "pinar.create_pin"]);
@@ -158,9 +207,11 @@ describe("MCP code mode surface", () => {
       { code: "invalid_call", js: "return await pinar.dropEverything({});" },
     ];
     for (const item of cases) {
-      const result = await handlers.callTool("pinar.execute", { js: item.js }) as CodeModeRunResult;
-      assert.equal(result.status, "error");
-      assert.equal(result.code, item.code, item.js);
+      const error = await handlers.callTool("pinar.execute", { js: item.js }).then(
+        () => { throw new Error("a failed script must throw"); },
+        (error) => error,
+      );
+      assert.equal(scriptErrorOf(error).code, item.code, item.js);
     }
     assert.deepEqual(observed.calls, []);
     assert.deepEqual(observed.directCalls, []);
@@ -185,9 +236,11 @@ describe("MCP code mode surface", () => {
 
     for (const admin of adminTools) {
       const script = `return await pinar.${scriptNameFor(admin.name)}({});`;
-      const result = await handlers.callTool("pinar.execute", { js: script }) as CodeModeRunResult;
-      assert.equal(result.status, "error", script);
-      assert.equal(result.code, "invalid_call", script);
+      const error = await handlers.callTool("pinar.execute", { js: script }).then(
+        () => { throw new Error("a failed script must throw"); },
+        (error) => error,
+      );
+      assert.equal(scriptErrorOf(error).code, "invalid_call", script);
       await handlers.callTool(admin.name, {});
     }
     assert.deepEqual(observed.calls, []);
@@ -326,10 +379,11 @@ test("a Cloud deadline stops further mock writes while a dispatched write may fi
     await Promise.race([firstStarted.promise, execution.then(() => assert.fail("execution ended before the first dispatch"))]);
     deadline.abort();
     assert.deepEqual(stored, []);
-    const result = await execution as CodeModeRunResult;
-    assert.equal(result.status, "error");
-    assert.equal(result.code, "aborted");
-    assert.equal(result.writes, 0);
+    const error = await execution.then(
+      () => { throw new Error("a failed script must throw"); },
+      (error) => error,
+    );
+    assert.equal(scriptErrorOf(error).code, "aborted");
     assert.deepEqual(dispatches, [CREATE_PIN.name]);
   } finally {
     releaseStorage.resolve();
@@ -364,10 +418,11 @@ test("a Local deadline stops a script before its next write", async () => {
   try {
     await Promise.race([firstStarted.promise, execution.then(() => assert.fail("execution ended before the first dispatch"))]);
     deadline.abort();
-    const result = await execution;
-    assert.equal(result.status, "error");
-    assert.equal(result.code, "aborted");
-    assert.equal(result.writes, 0);
+    const error = await execution.then(
+      () => { throw new Error("a failed script must throw"); },
+      (error) => error,
+    );
+    assert.equal(scriptErrorOf(error).code, "aborted");
   } finally {
     releaseWrite.resolve();
     if (calls.length > 0) await firstCompleted.promise;
