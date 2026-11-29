@@ -34,7 +34,7 @@ concatenated with explicit section separators).
 
   | Scope | Files | Ships Bun/native runtime? |
   |---|---|---|
-  | `web` (EdgeR/web build) | `EULA.md`, `THIRD-PARTY-NOTICES.md`, `LEGACY-LICENSE.txt`, `npm-inventory.json`, `legal-manifest.json` | No — stated explicitly in the output. |
+  | `web` ([EdgeR](https://github.com/djalmajr/edger)/web build) | `EULA.md`, `THIRD-PARTY-NOTICES.md`, `LEGACY-LICENSE.txt`, `npm-inventory.json`, `legal-manifest.json` | No — stated explicitly in the output. |
   | `extension` (ext build) | same as `web` | No — stated explicitly in the output. |
   | `helper` (local server build) | `EULA.md`, `THIRD-PARTY-NOTICES.md`, `LEGACY-LICENSE.txt`, `RELINKING.md`, `legal-manifest.json` | Yes — the helper `THIRD-PARTY-NOTICES.md` concatenates the npm and native notices with explicit section separators. `pinar.mjs` is NOT part of this assembly (built separately by the helper-object author after the local Nitro build). |
 
