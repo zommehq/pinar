@@ -115,3 +115,54 @@ describe("classifyModel metadata edge cases", () => {
     assert.equal(classifyModel({ id: "talker", architecture: { input_modalities: ["text", "audio"], output_modalities: ["text", "audio"] } }), "language");
   });
 });
+
+describe('classifyModel: unknown type is ignored, not "other"', () => {
+  test("a Mistral-shaped /v1/models body classifies every model by name", () => {
+    const body = {
+      object: "list",
+      data: [
+        { id: "mistral-large-latest", type: "base" },
+        { id: "mistral-embed", type: "base" },
+        { id: "mistral-transcribe", type: "base" },
+        { id: "mistral-embed-code", type: "base" },
+      ],
+    };
+    for (const model of body.data) {
+      assert.equal(classifyModel(model), {
+        "mistral-large-latest": "language",
+        "mistral-embed": "embedding",
+        "mistral-transcribe": "transcription",
+        "mistral-embed-code": "embedding",
+      }[model.id], model.id);
+    }
+  });
+
+  test("each unused type still goes to other", () => {
+    for (const type of ["evaluation", "extraction", "image", "moderation", "realtime", "video"]) {
+      assert.equal(classifyModel({ id: "whisper-1", type }), "other", type);
+      assert.equal(classifyModel({ id: "mistral-large-latest", type }), "other", type);
+    }
+  });
+
+  test("boundary cases: empty, whitespace, non-string and mixed-case type", () => {
+    assert.equal(classifyModel({ id: "mistral-large-latest", type: "" }), "language");
+    assert.equal(classifyModel({ id: "mistral-large-latest", type: "   " }), "language");
+    assert.equal(classifyModel({ id: "whisper-1", type: "" }), "transcription");
+    assert.equal(classifyModel({ id: "mistral-large-latest", type: 42 }), "language");
+    assert.equal(classifyModel({ id: "whisper-1", type: null }), "transcription");
+    assert.equal(classifyModel({ id: "mistral-large-latest", type: { not: "a string" } }), "language");
+    assert.equal(classifyModel({ id: "mistral-large-latest", type: ["base"] }), "language");
+    // Mixed case: known vocabulary and unused types match case-insensitively.
+    assert.equal(classifyModel({ id: "embedding-named", type: "LANGUAGE" }), "language");
+    assert.equal(classifyModel({ id: "openai/gpt-image-2-chat", type: "Image" }), "other");
+    assert.equal(classifyModel({ id: "whisper-1", type: "REALTIME" }), "other");
+  });
+
+  test("an unknown type is a signal nowhere: scope and metadata still apply", () => {
+    assert.equal(classifyModel({ id: "x", type: "weird", scope: "audio" }), "transcription");
+    assert.equal(classifyModel({ id: "x", type: "weird", task: "text-embedding" }), "embedding");
+    assert.equal(classifyModel({ id: "x", type: "weird", capabilities: ["speech-to-text"] }), "transcription");
+    assert.equal(classifyModel({ id: "whisper-1", type: "weird" }), "transcription");
+    assert.equal(classifyModel({ id: "mistral-large-latest", type: "base" }), "language");
+  });
+});

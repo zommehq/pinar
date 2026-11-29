@@ -1,7 +1,10 @@
 // Pure classifier shared by the local server and the settings UI. It must stay
 // free of Node-only imports: the browser bundle imports it for the model list.
 // "other" is a model the catalog labels with a type no settings field uses
-// (image, video, realtime, evaluation, extraction...): it is offered nowhere.
+// (image, video, realtime, evaluation, extraction, moderation): it is offered
+// nowhere. A `type` outside the known vocabulary and this list is ignored as
+// a signal: some OpenAI-compatible endpoints (Mistral returns "base") reuse
+// `type` for something else.
 export type ModelKind = "language" | "embedding" | "transcription" | "speech" | "rerank" | "other";
 
 export interface DiscoveredModel {
@@ -11,9 +14,7 @@ export interface DiscoveredModel {
 
 // Catalog `type` values (the Vercel AI Gateway catalog, which the appliance's
 // apigate follows, uses language, embedding, transcription, speech and
-// reranking) and common synonyms. Any other explicit type is "other": the
-// name is never consulted for it, so image or video models never reach the
-// language field.
+// reranking) and common synonyms.
 const TYPE_KINDS: Record<string, ModelKind> = {
   chat: "language",
   completion: "language",
@@ -29,6 +30,12 @@ const TYPE_KINDS: Record<string, ModelKind> = {
   transcription: "transcription",
   tts: "speech",
 };
+// Catalog `type` values that no settings field offers: they are "other" and
+// the name is never consulted for them. The Vercel fixture uses evaluation,
+// extraction, image, realtime and video; moderation is the same class of
+// catalog label the appliance does not offer either. Matching is
+// case-insensitive.
+const UNUSED_TYPES = new Set(["evaluation", "extraction", "image", "moderation", "realtime", "video"]);
 // The appliance catalog uses these three scopes next to its `type` field.
 const SCOPE_KINDS: Record<string, ModelKind> = {
   audio: "transcription",
@@ -84,7 +91,13 @@ export function classifyModel(entry: unknown): ModelKind {
   } else if (isRecord(entry)) {
     id = typeof entry.id === "string" ? entry.id : "";
     const type = typeof entry.type === "string" ? entry.type.trim().toLowerCase() : "";
-    if (type) return TYPE_KINDS[type] ?? "other";
+    if (type) {
+      const known = TYPE_KINDS[type];
+      if (known) return known;
+      if (UNUSED_TYPES.has(type)) return "other";
+      // Any other type is not a catalog label: ignore it and classify from
+      // scope, other metadata and the name, as if `type` were absent.
+    }
     if (typeof entry.scope === "string") {
       const scoped = SCOPE_KINDS[entry.scope.toLowerCase()];
       if (scoped) return scoped;
