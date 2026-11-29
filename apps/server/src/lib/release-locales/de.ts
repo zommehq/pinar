@@ -23,6 +23,54 @@ const locale = {
     whatChanged: "Was sich geändert hat",
   },
   releases: {
+    "v0.11.0": {
+      changes: {
+        "open-source-licensing": {
+          description:
+            "Der Quellcode ist unter github.com/zommehq/pinar veröffentlicht und steht unter der Functional Source License 1.1 mit MIT Future License (FSL-1.1-MIT), die zwei Jahre nach jeder Version in die MIT-Lizenz konvertiert. Pinar Cloud verlangt jetzt eine neue Annahme der Bedingungen von 2026-11-27.",
+          title: "Pinar ist quelloffen",
+        },
+        "assistant-code-mode": {
+          description:
+            "Mit PINAR_ASSISTANT_CODE_MODE=on steuert der Assistent seine Werkzeuge über den Code-Mode, und der lokale MCP verwendet ihn jetzt als Standard: Der Katalog listet nur pinar.search und pinar.execute, Agenten schreiben JavaScript mit bis zu 50 Schreibversuchen pro Ausführung (Schreibvorgänge wirken sofort und sind nicht transaktional; das Ergebnis zählt die erfolgreichen Schreibvorgänge), und ein fehlschlagendes Skript liefert einen Fehler mit Status, Code, Schreibvorgängen und Host-Aufrufen statt eines erfolgreichen Ergebnisses. Dieselbe Oberfläche steht in Pinar Cloud mit PINAR_MCP_CODE_MODE=on zur Verfügung; mit PINAR_MCP_CODE_MODE=off kehrt der klassische Katalog zurück.",
+          title: "Code-Mode im Assistenten und im MCP",
+        },
+        "assistant-sequence-cards": {
+          description:
+            "Fragen und Bestätigungen stapeln sich nicht mehr auf einem einzigen Eingabefeld: Der Assistent fragt eine nach der anderen, mit Zähler (Schritt n von m), vorheriger und nächster Navigation, Überspringen und freiem Text, sodass du die Liste eine Karte nach der anderen durcharbeitest.",
+          title: "Fragen und bestätigen Schritt für Schritt",
+        },
+        "assistant-history-polish": {
+          description:
+            "Wiedergespielte Züge behalten den Fragen-Text, der Verlauf zeichnet auf, ob ein Karten-Text vom Modell geschrieben wurde oder ein Fallback ist, statt ihn zu verwerfen, ein GFM-lastiger Einleitungstext dupliziert die Frage nicht mehr, und eine Antwort, die einen Vorschlag behauptet, den der Zug nicht erstellt hat, wird unter der Antwort gekennzeichnet. Der Prompt fragt jetzt die Auswahl als Karte (nicht als Text-Optionen), behält einen Antwort-Plan und die folgende Bestätigung im Verlauf und antwortet am letzten Schritt eines Zuges ohne Werkzeuge; seine Nachrichten schließen sich am Promptfeld aus, die Tonne hat eine eigene Hover-Fläche, und die OpenAI-Fallback-Kette enthält jetzt gpt-6-luna.",
+          title: "Ein treuerer Assistent",
+        },
+        "ai-settings-model-list": {
+          description:
+            "Die KI-Einstellungen bieten die Modelle deines Endpunkts als Liste mit freiem Text als Alternative. Modelle werden nach Typ gefiltert (ein Sprachmodell für den Assistenten, ein Transkriptionsmodell für die Stimme), unbekannte Typen verbergen ein Modell nicht mehr in den Feldern, und das Speichern des Modus Aus bestätigt, dass die KI aus ist, ohne nach einem Schlüssel zu fragen. Wenn du ohne zu testen speicherst, behauptet die Bestätigung keine getestete Verbindung mehr. Lokale Aufrufe an den OpenCode Go-Endpunkt senden jetzt den Sitzungs-Header, sodass Chat, Transkription, Modell-Liste, Verbindungstests und Untertitel dort funktionieren.",
+          title: "Eine Modellliste, die zum Endpunkt passt",
+        },
+        "voice-recording-bar": {
+          description:
+            "Der Pin-Kommentar-Editor zeigt jetzt die Aufnahmeleiste mit Welle und verstrichener Zeit im Verhältnis zum Limit („Ns / 120s“), wie in der Erweiterung, und die Anzeige schaltet sich sauber ab, wenn die Aufnahme endet.",
+          title: "Eine Sprachleiste, die zur Erweiterung passt",
+        },
+        "cloud-shot-privacy": {
+          description:
+            "Ein Screenshot wird jetzt nur der Sitzung geliefert, die ihn erstellt hat: Der Cache auf Links ist privat, der Server baut die Screenshot-URL zusammen, und Pinar Cloud vertraut weder der vom Client angegebenen Shot-ID noch der Byte-Größe. Bild-404s und Token-lesende Aufrufe landen nicht mehr im Cache, und jede Sitzung reserviert ihre ID atomar, bevor ihr Bild angefasst wird.",
+          title: "Cloud-Screenshots bleiben ihren Sitzungen privat",
+        },
+        "local-collections-api": {
+          description:
+            "Der lokale Server beantwortet jetzt GET /api/collections/:id, sodass Skripte und Werkzeuge eine Sammlung abrufen können, statt nur blind zu listen oder zu erstellen.",
+          title: "Eine Sammlung vom lokalen Server lesen",
+        },
+      },
+      summary:
+        "Der Assistent fragt und bestätigt jetzt Schritt für Schritt, bleibt im Verlauf treu und antwortet sogar am Limit. Der lokale und der Cloud-MCP laufen jetzt im Code-Mode, die KI-Einstellungen bieten eine gefilterte Modellliste, die Sprachleiste entspricht der Erweiterung, Cloud-Screenshots bleiben ihren Sitzungen privat und Pinar ist jetzt quelloffen unter FSL-1.1-MIT — mit einer neuen Annahme in Pinar Cloud.",
+      title:
+        "Ein Assistent, der in Schritten fragt, Code-Mode im MCP und ein quelloffener Pinar",
+    },
     "v0.10.1": {
       changes: {
         "assistant-history-view": {

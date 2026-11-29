@@ -21,6 +21,54 @@ const locale = {
     whatChanged: "What changed",
   },
   releases: {
+    "v0.11.0": {
+      changes: {
+        "open-source-licensing": {
+          description:
+            "The source code is published at github.com/zommehq/pinar under the Functional Source License 1.1 with MIT Future License (FSL-1.1-MIT), converting to the MIT license two years after each release. Pinar Cloud now asks for a new acceptance of the 2026-11-27 terms.",
+          title: "Pinar is open source",
+        },
+        "assistant-code-mode": {
+          description:
+            "With PINAR_ASSISTANT_CODE_MODE=on, the assistant drives its tools through code mode, and the local MCP now defaults to it: the catalog lists only pinar.search and pinar.execute, agents write JavaScript with up to 50 write attempts per run (writes take effect immediately and are not transactional; the result counts the writes that succeeded), and a failing script returns an error carrying the status, the code, the writes and the host calls instead of a successful result. The same surface is available in Pinar Cloud with PINAR_MCP_CODE_MODE=on; PINAR_MCP_CODE_MODE=off restores the classic catalog.",
+          title: "Code mode in the assistant and the MCP",
+        },
+        "assistant-sequence-cards": {
+          description:
+            "Questions and confirmations no longer pile onto one composer: the assistant asks one at a time, with a step counter (Step n of m), previous and next navigation, skip, and a free-text answer, so you can go through the list one card at a time.",
+          title: "Ask and confirm step by step",
+        },
+        "assistant-history-polish": {
+          description:
+            "Replayed turns keep the question's text, the history records whether a card's text was written by the model or is a fallback instead of dropping it, a GFM-heavy preamble no longer duplicates the question, and an answer that claims a proposal the turn did not create is flagged below the reply. The prompt now asks for the choices as a card (not plain-text options), keeps a reply that asks and a follow-up confirm in the history, and answers without tools on the last step of a turn; its messages align with the prompt box, the trash button has its own hover surface, and the OpenAI fallback chain adds gpt-6-luna.",
+          title: "A more faithful assistant",
+        },
+        "ai-settings-model-list": {
+          description:
+            "AI settings offers the models your endpoint actually exposes as a list, with free text as the alternative. Models are filtered by kind (a language model for the assistant, a transcription model for voice), unknown types no longer hide a model from the fields, and saving the Off mode confirms the AI is off without asking for a key. When you save without testing, the confirmation no longer claims a tested connection. Local calls to the OpenCode Go endpoint now send the session header, so chat, transcription, model listing, connection tests and captions work there.",
+          title: "A model list that fits your endpoint",
+        },
+        "voice-recording-bar": {
+          description:
+            "The pin comment editor now shows the recording bar with the waveform and the elapsed time out of the limit (“Ns / 120s”), like the extension, and the meter switches off cleanly when recording ends.",
+          title: "A voice bar that matches the extension",
+        },
+        "cloud-shot-privacy": {
+          description:
+            "A shot is now served only to the session that created it: cache on links is private, the server assembles the shot URL, and Pinar Cloud no longer trusts the client-supplied shot ID or byte size. Image 404s and token-authenticated reads are no longer cached, and each session's ID is reserved atomically before its image is touched.",
+          title: "Cloud shots stay private to their sessions",
+        },
+        "local-collections-api": {
+          description:
+            "The local server now answers GET /api/collections/:id, so scripts and tooling can fetch a collection instead of only listing or creating blindly.",
+          title: "Read a collection from the local server",
+        },
+      },
+      summary:
+        "The assistant now asks and confirms step by step, stays faithful in history, and answers even at the step cap. The local and cloud MCP run code mode now, AI settings offer a filtered model list, the voice bar matches the extension, cloud shots stay private to their sessions, and Pinar is open source under FSL-1.1-MIT — with a new acceptance required in Pinar Cloud.",
+      title:
+        "An assistant that asks step by step, MCP code mode, and an open-source Pinar",
+    },
     "v0.10.1": {
       changes: {
         "assistant-history-view": {

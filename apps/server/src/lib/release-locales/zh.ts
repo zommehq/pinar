@@ -21,6 +21,54 @@ const locale = {
     whatChanged: "更新内容",
   },
   releases: {
+    "v0.11.0": {
+      changes: {
+        "open-source-licensing": {
+          description:
+            "源代码已在 github.com/zommehq/pinar 公开发布，采用 Functional Source License 1.1 with MIT Future License（FSL-1.1-MIT），每次发布后两年转换为 MIT 许可证。Pinar Cloud 现在要求对 2026-11-27 的条款进行新的确认。",
+          title: "Pinar 开源了",
+        },
+        "assistant-code-mode": {
+          description:
+            "设置 PINAR_ASSISTANT_CODE_MODE=on 时，助手会通过代码模式驱动其工具；本地 MCP 现在默认使用它：目录只列出 pinar.search 和 pinar.execute，代理用 JavaScript 编写脚本，每次运行最多尝试写入 50 次（写入立即生效且不具备事务性，结果中会统计成功的写入次数）；脚本失败时返回携带状态、代码、写入次数和主机调用的错误，而不是表示成功的结果。Pinar Cloud 也可以通过 PINAR_MCP_CODE_MODE=on 使用同一界面；设置 PINAR_MCP_CODE_MODE=off 则恢复经典目录。",
+          title: "助手和 MCP 中的代码模式",
+        },
+        "assistant-sequence-cards": {
+          description:
+            "问题和确认不再堆叠在单一输入框中：助手逐个提问，带有步骤计数器（第 n 步，共 m 步）、上一步和下一步导航、跳过和自由文本答案，让你一张卡片一张卡片地浏览。",
+          title: "逐步提问和确认",
+        },
+        "assistant-history-polish": {
+          description:
+            "回放的轮次保留了问题文本，历史记录会标记卡片文本是由模型编写还是回退，而不是丢弃它；富含 GFM 的前言不再重复问题；回答声称轮次创建了提议的回复会在回复下方被标记出来。提示现在以卡片（而不是纯文本选项）询问选择，保留提问和随后的确认，并在轮次的最后一步没有工具的情况下回答；其消息与提示框对齐，废纸篓有自己的悬停区域，OpenAI 回退链新增 gpt-6-luna。",
+          title: "更忠实的助手",
+        },
+        "ai-settings-model-list": {
+          description:
+            "AI 设置将你的端点实际公开的模型作为列表提供，自由文本作为替代。模型按类型筛选（助手用的语言模型、语音用的转录模型），未知类型不再从字段中隐藏模型，保存「停用」模式时确认 AI 已关闭而不再要求密钥。保存而不测试时，确认不再声称已测试连接。对 OpenCode Go 端点的本地调用现在会发送会话标头，因此聊天、转录、模型列表、连接测试和字幕都能工作。",
+          title: "适合你端点的模型列表",
+        },
+        "voice-recording-bar": {
+          description:
+            "图钉评论编辑器现在显示带波形和已用时间占上限（“Ns / 120s”）的录音条，与扩展一致，录音结束时电平表会干净地关闭。",
+          title: "与扩展一致的语音栏",
+        },
+        "cloud-shot-privacy": {
+          description:
+            "截图现在只会提供给创建它的会话：链接缓存是私有的，服务器会组装截图 URL，Pinar Cloud 不再信任客户端提供的 shot ID 或字节大小。图像 404 和带令牌的读取不再被缓存，并且每个会话的 ID 会在其图像被触碰之前原子地保留。",
+          title: "云端截图仅属于其会话",
+        },
+        "local-collections-api": {
+          description:
+            "本地服务器现在可以回答 GET /api/collections/:id，因此脚本和工具可以获取集合，而不是只盲目列出或创建。",
+          title: "从本地服务器读取集合",
+        },
+      },
+      summary:
+        "助手现在按步骤提问和确认，保留历史忠实性，并在达到步骤上限时也能回答。本地与云端 MCP 现在使用代码模式，AI 设置提供经过筛选的模型列表，语音栏与扩展一致，云端截图仅属于其会话，Pinar 在 FSL-1.1-MIT 下开源，Pinar Cloud 要求新的确认。",
+      title:
+        "逐步提问的助手、MCP 代码模式与开源 Pinar",
+    },
     "v0.10.1": {
       changes: {
         "assistant-history-view": {

@@ -23,6 +23,54 @@ const locale = {
     whatChanged: "O que mudou",
   },
   releases: {
+    "v0.11.0": {
+      changes: {
+        "open-source-licensing": {
+          description:
+            "O código-fonte está publicado em github.com/zommehq/pinar sob a Functional Source License 1.1 com MIT Future License (FSL-1.1-MIT), convertendo-se à licença MIT dois anos após cada versão. O Pinar Cloud agora pede uma nova aceitação dos termos de 2026-11-27.",
+          title: "O Pinar está open source",
+        },
+        "assistant-code-mode": {
+          description:
+            "Com PINAR_ASSISTANT_CODE_MODE=on, o assistente contorna suas ferramentas em modo de código, e o MCP local passa a executá-lo por padrão: o catálogo lista apenas pinar.search e pinar.execute, os agentes escrevem JavaScript com até 50 tentativas de escrita por execução (as escritas têm efeito imediato e não são transacionais; o resultado conta as que tiveram êxito), e um script que falha retorna um erro carregando o status, o código, as escritas e as chamadas ao host, em vez de um resultado bem-sucedido. A mesma superfície está disponível no Pinar Cloud com PINAR_MCP_CODE_MODE=on; PINAR_MCP_CODE_MODE=off restaura o catálogo clássico.",
+          title: "Modo de código no assistente e no MCP",
+        },
+        "assistant-sequence-cards": {
+          description:
+            "Perguntas e confirmações deixam de empilhar-se num único composer: o assistente pergunta uma a uma, com contador de etapa (Etapa n de m), navegação anterior e próxima, pular e resposta em texto livre, para que você percorra a lista um cartão por vez.",
+          title: "Pergunte e confirme passo a passo",
+        },
+        "assistant-history-polish": {
+          description:
+            "Os turnos recarregados mantêm o texto da pergunta, o histórico registra se o texto de um cartão foi escrito pelo modelo ou é texto de fallback, em vez de descartá-lo, um preâmbulo com GFM não duplica mais a pergunta, e uma resposta que afirma uma proposta que o turno não criou é sinalizada abaixo da resposta. O prompt agora pede as escolhas como um cartão (não como opções em texto), guarda uma resposta que pergunta e uma confirmação seguinte no histórico, e responde sem ferramentas na última etapa do turno; suas mensagens alinham-se à caixa de prompt, a lixeira tem superfície própria de hover e a cadeia de fallback do OpenAI adiciona o gpt-6-luna.",
+          title: "Um assistente mais fiel",
+        },
+        "ai-settings-model-list": {
+          description:
+            "As configurações de IA oferecem como lista os modelos que o endpoint realmente expõe, com texto livre como alternativa. Os modelos são filtrados por tipo (um modelo de linguagem para o assistente, um modelo de transcrição para a voz), tipos desconhecidos não escondem mais um modelo dos campos, e salvar o modo Desativado confirma que a IA foi desligada sem pedir chave. Quando você salva sem testar, a confirmação deixa de afirmar conexão testada. As chamadas locais ao endpoint OpenCode Go agora enviam o cabeçalho de sessão, para que chat, transcrição, lista de modelos, testes de conexão e legendas funcionem ali.",
+          title: "Uma lista de modelos que se ajusta ao seu endpoint",
+        },
+        "voice-recording-bar": {
+          description:
+            "O editor de comentário de pin agora mostra a barra de gravação com a onda e o tempo decorrido em relação ao limite (“Ns / 120s”), igual à extensão, e o medidor desliga-se de forma limpa quando a gravação termina.",
+          title: "Uma barra de voz que acompanha a extensão",
+        },
+        "cloud-shot-privacy": {
+          description:
+            "Uma captura agora é servida somente à sessão que a criou: o cache nos links é privado, o servidor monta a URL da captura e o Pinar Cloud não confia mais no shot ID nem no byte size fornecidos pelo cliente. 404s de imagem e leituras autenticadas por token não ficam mais em cache, e o ID de cada sessão é reservado atomicamente antes de sua imagem ser tocada.",
+          title: "As capturas da nuvem ficam privadas às suas sessões",
+        },
+        "local-collections-api": {
+          description:
+            "O servidor local agora responde a GET /api/collections/:id, para que scripts e ferramentas busquem uma coleção em vez de apenas listá-la ou criá-la às cegas.",
+          title: "Leia uma coleção do servidor local",
+        },
+      },
+      summary:
+        "O assistente agora pergunta e confirma passo a passo, permanece fiel no histórico e responde mesmo no limite de etapas. O MCP local e o da nuvem rodam em modo de código, as configurações de IA oferecem uma lista de modelos filtrada, a barra de voz acompanha a extensão, as capturas da nuvem ficam privadas às suas sessões e o Pinar está open source sob FSL-1.1-MIT — com uma nova aceitação exigida no Pinar Cloud.",
+      title:
+        "Um assistente que pergunta passo a passo, modo de código no MCP e um Pinar open source",
+    },
     "v0.10.1": {
       changes: {
         "assistant-history-view": {
