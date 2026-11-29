@@ -57,7 +57,10 @@ describe("runtimeEnv", () => {
   });
 
   test("the Workers entry reads both flags through runtimeEnv before the handler", async () => {
-    const { handleApiRequest } = await import("./api");
+    // Its own specifier: auth-session-ssr.test.tsx replaces `@/server/api` with
+    // mock.module, which is process-wide in Bun, so a plain "./api" import
+    // gets that fake whenever that file runs first (PIN-141).
+    const { handleApiRequest } = await import("./api.ts?cloud-env-test");
     for (const value of [undefined, "off", "on"] as const) {
       for (const name of CODE_MODE_FLAGS) delete workersSource[name];
       if (value !== undefined) for (const name of CODE_MODE_FLAGS) workersSource[name] = value;
