@@ -1234,6 +1234,259 @@ test("a real pending failure still shows its confirm bar", async () => {
   }
 });
 
+test("a pin whose capture fails is recaptured by the next pin's sync and saved with ids and shots preserved", async () => {
+  test.setTimeout(180_000);
+  const { context, worker, readDraft, injectAll } = await setupRaceContext();
+  try {
+    // Fail every shutter while the flag is set: the pending pin's capture
+    // must reject, keeping the entry with its comment and DOM context and no
+    // shot. The flag is restored before pin 3 is saved, so pin 3's sync can
+    // recapture pin 2 (the product's recovery path).
+    await worker.evaluate(() => {
+      const g: any = globalThis;
+      if (!g.__origCaptureVisibleTab) {
+        g.__origCaptureVisibleTab = chrome.tabs.captureVisibleTab.bind(chrome.tabs);
+        g.__captureFails = false;
+        chrome.tabs.captureVisibleTab = (windowId: any, options?: any) => {
+          if (g.__captureFails) return Promise.reject(new Error("capture failed"));
+          return g.__origCaptureVisibleTab(windowId, options);
+        };
+      }
+    });
+    await context.route("https://review.pinar.test/recovery*", (route) => route.fulfill({ contentType: "text/html", body: '<html><title>Recovery</title><body style="margin:0;padding:100px;font:20px sans-serif"><button id="recovery-a" style="width:250px;height:150px">Recovery A</button><button id="recovery-b" style="width:250px;height:150px">Recovery B</button><button id="recovery-c" style="width:250px;height:100px;margin-top:80px">Recovery C</button></body></html>' }));
+    const page = await context.newPage();
+    const host = () => page.locator('[data-pinar="host"]');
+    const input = () => page.locator('[data-ref="input"]');
+    const review = page.locator('[data-ref="reviewPanel"]');
+    await page.goto("https://review.pinar.test/recovery");
+    await injectAll();
+    await expect(host()).toBeVisible();
+
+    // Pin 1: captured and saved.
+    await page.mouse.click(180, 160);
+    await expect(input()).toBeFocused({ timeout: 15_000 });
+    await page.keyboard.type("Pin one comment");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await readDraft())?.entries?.length, { timeout: 30_000 }).toBe(1);
+    await expect.poll(async () => (await readDraft())?.entries?.[0]?.status, { timeout: 30_000 }).toBe("saved");
+
+    // Pin 2: the shutter rejects — the entry keeps its comment and DOM context,
+    // stays pending and carries no shot.
+    await worker.evaluate(() => { (globalThis as any).__captureFails = true; });
+    await page.mouse.click(480, 160);
+    await expect(input()).toBeFocused({ timeout: 15_000 });
+    await page.keyboard.type("Pin two comment");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await readDraft())?.entries?.length, { timeout: 30_000 }).toBe(2);
+    const pendingEntry = async () => (await readDraft())?.entries?.[1];
+    await expect.poll(async () => (await pendingEntry())?.status, { timeout: 30_000 }).toBe("pending");
+    await expect.poll(async () => (await pendingEntry())?.error ?? null, { timeout: 30_000 }).toBe("capture failed");
+    const pending = await pendingEntry();
+    expect(pending.shot ?? null).toBeNull();
+    expect(pending.pin.comment).toBe("Pin two comment");
+    expect(pending.pin.path || pending.pin.selector).toBeTruthy();
+    // Pre-recovery identity of the pending entry, captured before the recapture:
+    // the post-sync assertions compare against these, never against a value
+    // re-derived after recovery.
+    const pendingCaptureId = pending.captureId;
+    const pendingPinId = pending.pin.pinId || pending.pin.id;
+    const pendingNumber = pending.pin.number;
+    const firstEntry = (await readDraft()).entries[0];
+    const firstShot = firstEntry.shot;
+    const firstCaptureId = firstEntry.captureId;
+    const firstPinId = firstEntry.pin.pinId || firstEntry.pin.id;
+    expect(firstShot).toMatch(/^data:image\/png;base64,/);
+
+    // The review is closed while a pin is pending and opens only via Tab:
+    // the pending pin shows there, then the next Tab closes it.
+    await expect(host()).not.toHaveAttribute("data-review-open", "");
+    await page.keyboard.press("Tab");
+    await expect(review).toBeVisible();
+    await expect(host()).toHaveAttribute("data-review-open", "");
+    await expect(review.locator(".review-status", { hasText: "Pending" })).toHaveCount(1);
+    // Pending badge without a thumbnail: only the shot-bearing pin gets a preview.
+    await expect(review.locator("img.review-preview")).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    await expect(review).toBeHidden();
+    await expect(host()).not.toHaveAttribute("data-review-open", "");
+
+    // Capture works again: pin 3 saves next to pin 2's pending entry. Wait
+    // out the failure toast, which hides the composer for its two seconds.
+    await worker.evaluate(() => { (globalThis as any).__captureFails = false; });
+    await page.waitForTimeout(2_500);
+    await page.mouse.click(180, 400);
+    await expect(input()).toBeFocused({ timeout: 15_000 });
+    await page.keyboard.type("Pin three comment");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await readDraft())?.entries?.length, { timeout: 30_000 }).toBe(3);
+    await expect.poll(async () => (await readDraft())?.entries?.[2]?.status, { timeout: 30_000 }).toBe("saved");
+
+    // Pin 2 is recaptured by pin 3's sync (the product's recovery path):
+    // same captureId, pin id, number and comment, with a fresh shot, and pins
+    // 1 and 3 keep their original shots.
+    const before = await readDraft();
+    expect(before.entries[1].captureId).toBe(pendingCaptureId);
+    expect(before.entries[1].pin.pinId || before.entries[1].pin.id).toBe(pendingPinId);
+    expect(before.entries[1].pin.number).toBe(pendingNumber);
+    expect(before.entries.map((entry: any) => entry.pin.comment)).toEqual(["Pin one comment", "Pin two comment", "Pin three comment"]);
+    expect(before.entries.map((entry: any) => entry.pin.number)).toEqual([1, 2, 3]);
+    expect(before.entries.every((entry: any) => entry.status === "saved")).toBe(true);
+    expect(before.entries[0].shot).toBe(firstShot);
+    expect(before.entries[2].shot).toMatch(/^data:image\/png;base64,/);
+    const thirdShot = before.entries[2].shot;
+    expect(before.entries[1].shot).toMatch(/^data:image\/png;base64,/);
+    const secondShot = before.entries[1].shot;
+    expect(secondShot).not.toBe(firstShot);
+    expect(secondShot).not.toBe(thirdShot);
+    const captureIds = before.entries.map((entry: any) => entry.captureId);
+    const pinIds = before.entries.map((entry: any) => entry.pin.pinId || entry.pin.id);
+    expect(new Set(captureIds).size).toBe(3);
+    expect(new Set(pinIds).size).toBe(3);
+
+    // Finish: pin 2 is already recaptured, so the finish hands the saved
+    // batch over without recapturing or opening review.
+    await pressCopyShortcut(page);
+    await expect(host()).toHaveAttribute("aria-busy", "true");
+    await expect(host()).not.toHaveAttribute("data-review-open", "");
+    await expect.poll(readDraft, { timeout: 30_000 }).toBeNull();
+    await expect(host()).toHaveAttribute("data-confirm", "");
+    await expect(host()).toHaveAttribute("aria-label", "Session saved");
+
+    const saved = await worker.evaluate(() => Object.values((globalThis as any).__reviewSaved) as any[]);
+    expect(saved).toHaveLength(3);
+    const byNumber = [...saved].sort((a, b) => a.pins[0].number - b.pins[0].number);
+    expect(byNumber.map((entry) => entry.pins[0].number)).toEqual([1, 2, 3]);
+    expect(new Set(saved.map((entry) => entry.batch.id)).size).toBe(1);
+    // Pin 2's saved entry carries the pending entry's pre-recovery identity;
+    // pin 1's carries the identity captured before pin 2's capture failed.
+    expect(byNumber[0].id).toBe(firstCaptureId);
+    expect(byNumber[1].id).toBe(pendingCaptureId);
+    expect(byNumber[0].pins[0].id).toBe(firstPinId);
+    expect(byNumber[1].pins[0].id).toBe(pendingPinId);
+    expect(byNumber.map((entry) => entry.id)).toEqual(captureIds);
+    expect(byNumber.map((entry) => entry.pins[0].comment)).toEqual(["Pin one comment", "Pin two comment", "Pin three comment"]);
+    expect(byNumber[0].image).toBe(firstShot);
+    expect(byNumber[2].image).toBe(thirdShot);
+    expect(byNumber[1].image).toBe(secondShot);
+    expect(new Set(byNumber.map((entry) => entry.pins[0].id)).size).toBe(3);
+    expect(new Set(byNumber.map((entry) => entry.id)).size).toBe(3);
+    expect(byNumber.map((entry) => entry.pins[0].id).sort()).toEqual([...pinIds].sort());
+    await expect(host()).not.toHaveAttribute("data-review-open", "");
+  } finally {
+    await context.close();
+  }
+});
+
+test("finish with a pending capture and no later pin recaptures it and saves", async () => {
+  test.setTimeout(180_000);
+  const { context, worker, readDraft, injectAll } = await setupRaceContext();
+  try {
+    // Same shutter wrapper as the spec above: while the flag is set, the
+    // pending pin's capture rejects, keeping the entry with its comment and
+    // DOM context and no shot.
+    await worker.evaluate(() => {
+      const g: any = globalThis;
+      if (!g.__origCaptureVisibleTab) {
+        g.__origCaptureVisibleTab = chrome.tabs.captureVisibleTab.bind(chrome.tabs);
+        g.__captureFails = false;
+        chrome.tabs.captureVisibleTab = (windowId: any, options?: any) => {
+          if (g.__captureFails) return Promise.reject(new Error("capture failed"));
+          return g.__origCaptureVisibleTab(windowId, options);
+        };
+      }
+    });
+    await context.route("https://review.pinar.test/recovery*", (route) => route.fulfill({ contentType: "text/html", body: '<html><title>Recovery</title><body style="margin:0;padding:100px;font:20px sans-serif"><button id="recovery-a" style="width:250px;height:150px">Recovery A</button><button id="recovery-b" style="width:250px;height:150px">Recovery B</button></body></html>' }));
+    const page = await context.newPage();
+    const host = () => page.locator('[data-pinar="host"]');
+    const input = () => page.locator('[data-ref="input"]');
+    const review = page.locator('[data-ref="reviewPanel"]');
+    await page.goto("https://review.pinar.test/recovery");
+    await injectAll();
+    await expect(host()).toBeVisible();
+
+    // Pin 1: captured and saved.
+    await page.mouse.click(180, 160);
+    await expect(input()).toBeFocused({ timeout: 15_000 });
+    await page.keyboard.type("Pin one comment");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await readDraft())?.entries?.[0]?.status, { timeout: 30_000 }).toBe("saved");
+    const firstEntry = (await readDraft()).entries[0];
+    const firstShot = firstEntry.shot;
+    const firstCaptureId = firstEntry.captureId;
+    const firstPinId = firstEntry.pin.pinId || firstEntry.pin.id;
+    expect(firstShot).toMatch(/^data:image\/png;base64,/);
+
+    // Pin 2: the shutter rejects — the entry keeps its comment and DOM context,
+    // stays pending and carries no shot.
+    await worker.evaluate(() => { (globalThis as any).__captureFails = true; });
+    await page.mouse.click(480, 160);
+    await expect(input()).toBeFocused({ timeout: 15_000 });
+    await page.keyboard.type("Pin two comment");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await readDraft())?.entries?.length, { timeout: 30_000 }).toBe(2);
+    await expect.poll(async () => (await readDraft())?.entries?.[1]?.status, { timeout: 30_000 }).toBe("pending");
+    await expect.poll(async () => (await readDraft())?.entries?.[1]?.error ?? null, { timeout: 30_000 }).toBe("capture failed");
+    const pending = (await readDraft()).entries[1];
+    const pendingCaptureId = pending.captureId;
+    const pendingPinId = pending.pin.pinId || pending.pin.id;
+    const pendingNumber = pending.pin.number;
+    expect(pending.shot ?? null).toBeNull();
+    expect(pending.pin.comment).toBe("Pin two comment");
+    expect(pending.pin.path || pending.pin.selector).toBeTruthy();
+
+    // Finish while the shutter still fails: the finish must fail, the draft
+    // must stay and review must stay closed. Wait for the failure to be
+    // visible before acting (the toast is transient).
+    await pressCopyShortcut(page);
+    await expect(host()).toHaveAttribute("data-confirm", "", { timeout: 10_000 });
+    await expect.poll(() => host().getAttribute("aria-label"), { timeout: 30_000 }).toMatch(/Could not finish the session/);
+    await expect(host()).not.toHaveAttribute("data-review-open", "");
+    const kept = await readDraft();
+    expect(kept?.entries?.length).toBe(2);
+    expect(kept?.entries?.[1]?.status).toBe("pending");
+    expect(kept?.entries?.[1]?.pin?.number).toBe(pendingNumber);
+
+    // Review opens only via Tab and shows the pending row; the next Tab closes it.
+    await page.keyboard.press("Tab");
+    await expect(review).toBeVisible();
+    await expect(host()).toHaveAttribute("data-review-open", "");
+    await expect(review.locator(".review-status", { hasText: "Pending" })).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    await expect(review).toBeHidden();
+    await expect(host()).not.toHaveAttribute("data-review-open", "");
+
+    // Capture works again: the finish shortcut is the only path that can
+    // recapture pin 2 (no later pin exists), and it must recapture and save.
+    await worker.evaluate(() => { (globalThis as any).__captureFails = false; });
+    await pressCopyShortcut(page);
+    await expect(host()).toHaveAttribute("aria-busy", "true");
+    await expect(host()).not.toHaveAttribute("data-review-open", "");
+    await expect.poll(readDraft, { timeout: 30_000 }).toBeNull();
+    await expect(host()).toHaveAttribute("data-confirm", "");
+    await expect(host()).toHaveAttribute("aria-label", "Session saved");
+
+    const saved = await worker.evaluate(() => Object.values((globalThis as any).__reviewSaved) as any[]);
+    expect(saved).toHaveLength(2);
+    expect(saved.map((entry) => entry.pins[0].number)).toEqual([1, 2]);
+    const byNumber = [...saved].sort((a, b) => a.pins[0].number - b.pins[0].number);
+    expect(new Set(saved.map((entry) => entry.batch.id)).size).toBe(1);
+    expect(byNumber[0].id).toBe(firstCaptureId);
+    expect(byNumber[1].id).toBe(pendingCaptureId);
+    expect(byNumber[0].pins[0].id).toBe(firstPinId);
+    expect(byNumber[1].pins[0].id).toBe(pendingPinId);
+    expect(byNumber.map((entry) => entry.pins[0].comment)).toEqual(["Pin one comment", "Pin two comment"]);
+    expect(byNumber[1].pins[0].number).toBe(pendingNumber);
+    expect(byNumber[0].image).toBe(firstShot);
+    expect(byNumber[1].image).toMatch(/^data:image\/png;base64,/);
+    expect(byNumber[1].image).not.toBe(firstShot);
+    expect(new Set(byNumber.map((entry) => entry.id)).size).toBe(2);
+    expect(new Set(byNumber.map((entry) => entry.pins[0].id)).size).toBe(2);
+    await expect(host()).not.toHaveAttribute("data-review-open", "");
+  } finally {
+    await context.close();
+  }
+});
+
 test("a delayed restore reply never resurrects a removed pin", async () => {
   test.setTimeout(180_000);
   const { context, worker, readDraft, injectAll, toggleToolbar } = await setupRaceContext();
