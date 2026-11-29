@@ -35,6 +35,17 @@ function readVersionTags(sorted: boolean): string[] | null {
   }
 }
 
+function versionParts(version: string): number[] {
+  return version.split(".").map((part) => Number(part));
+}
+
+function compareVersionParts(a: number[], b: number[]): number {
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] - b[index];
+  }
+  return 0;
+}
+
 async function loadEveryReleaseLocale() {
   return Promise.all(
     SUPPORTED_LANGUAGES.map((language) => loadReleaseContent(language)),
@@ -86,8 +97,21 @@ describe("tagged release content", () => {
       expectedTags.add(`v${rootVersion}`);
     }
     const documentedTags = english.releases.map((release) => release.tag).sort();
-
-    assert.deepEqual(documentedTags, [...expectedTags].sort());
+    // Every closed tag of this repository is documented.
+    const undocumented = [...expectedTags].filter((tag) => !documentedTags.includes(tag));
+    assert.deepEqual(undocumented, [], "closed tags without notes");
+    // A documented release with no tag here is history from before this
+    // repository: the public repository was born from one commit, and the tags
+    // up to v0.11.0-rc.4 stayed in zommehq/pinar-old. Such notes must be older
+    // than every version tag in this repository, so future or invented notes
+    // still fail.
+    const oldestTagged = repositoryTags
+      .map((tag) => versionParts(tag.slice(1).split("-")[0]))
+      .sort(compareVersionParts)[0];
+    const untaggedAfterHistory = documentedTags.filter((tag) =>
+      !expectedTags.has(tag) && compareVersionParts(versionParts(tag.slice(1)), oldestTagged) >= 0
+    );
+    assert.deepEqual(untaggedAfterHistory, [], "notes newer than the repository history with no tag");
   });
 
   test("keeps the newest release aligned with the product package version", async (t) => {
