@@ -53,7 +53,7 @@ test("collection aggregate preserves order, navigation, Markdown and live member
   const third = session("capture-third", "Third capture", 2, 3);
   let afterMove = false;
   await installSessionRoutes(page, [first, second, third]);
-  await page.route("**/api/public/collections/review-collection", (route) => route.fulfill({
+  await page.route("**/api/collections/review-collection", (route) => route.fulfill({
     json: {
       collection: collection(
         "review-collection",
@@ -62,6 +62,9 @@ test("collection aggregate preserves order, navigation, Markdown and live member
         afterMove ? [first, third] : [first, second, third],
       ),
     },
+  }));
+  await page.route("**/api/shared-collections", (route) => route.fulfill({
+    json: { ok: true, collections: [] },
   }));
   await page.route("**/c/review-collection.md", (route) => route.fulfill({
     body: [
@@ -89,8 +92,10 @@ test("collection aggregate preserves order, navigation, Markdown and live member
     "Third capture",
   ]);
 
-  await page.getByRole("link", { name: "Open" }).nth(1).click();
-  await expect(page).toHaveURL(/\/v\/capture-second$/);
+  await page.getByRole("link", { exact: true, name: "Open" }).nth(1).click();
+  // Local mode opens the captured session in the workspace chrome (2545e7a):
+  // /v/<id> redirects to /app?session=<id>.
+  await expect(page).toHaveURL(/\/app\?session=capture-second$/);
   await expect(page.getByRole("heading", { name: "Second capture" })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Review collection" })).toBeVisible();
@@ -161,8 +166,10 @@ test("project aggregate preserves hierarchy, authentic cards, live links and emp
   await expect(page.getByText("2 pins", { exact: true })).toBeVisible();
   await expect(page.getByText("No sessions in this collection.", { exact: true })).toBeVisible();
 
-  await page.getByRole("link", { name: "Open" }).nth(1).click();
-  await expect(page).toHaveURL(/\/v\/project-second$/);
+  await page.getByRole("link", { exact: true, name: "Open" }).nth(1).click();
+  // Local mode opens the captured session in the workspace chrome (2545e7a):
+  // /v/<id> redirects to /app?session=<id>.
+  await expect(page).toHaveURL(/\/app\?session=project-second$/);
   await expect(page.getByRole("heading", { name: "Project second" })).toBeVisible();
   await page.goBack();
   await expect(page.locator("main h2")).toHaveText(["Review", "Empty follow-up"]);

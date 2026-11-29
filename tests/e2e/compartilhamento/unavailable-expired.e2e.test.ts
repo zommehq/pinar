@@ -82,7 +82,9 @@ test("Markdown for absent or expired sessions returns 404 without content leakag
 });
 
 test("an aggregate that remains after retention explains that its collection is empty", async ({ page }) => {
-  await page.route("**/api/public/collections/empty-after-retention", (route) => route.fulfill({
+  // The collection aggregate now reads the authenticated collection route when
+  // there is no shared token (2c09f7b).
+  await page.route("**/api/collections/empty-after-retention", (route) => route.fulfill({
     json: {
       collection: {
         createdAt,
@@ -98,6 +100,10 @@ test("an aggregate that remains after retention explains that its collection is 
       },
       ok: true,
     },
+  }));
+
+  await page.route("**/api/shared-collections", (route) => route.fulfill({
+    json: { ok: true, collections: [] },
   }));
 
   await page.goto("/c/empty-after-retention");
