@@ -90,7 +90,7 @@ export const releaseDefinitions = [
     tag: "v0.11.0",
     date: "2026-11-29",
     changes: [
-      "open-source-licensing",
+      "public-source-licensing",
       "assistant-code-mode",
       "assistant-sequence-cards",
       "assistant-history-polish",

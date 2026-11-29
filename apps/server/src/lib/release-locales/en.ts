@@ -23,14 +23,14 @@ const locale = {
   releases: {
     "v0.11.0": {
       changes: {
-        "open-source-licensing": {
+        "public-source-licensing": {
           description:
-            "The source code is published at github.com/zommehq/pinar under the Functional Source License 1.1 with MIT Future License (FSL-1.1-MIT), converting to the MIT license two years after each release. Pinar Cloud now asks for a new acceptance of the 2026-11-27 terms.",
-          title: "Pinar is open source",
+            "The source code is published at github.com/zommehq/pinar under the Functional Source License, Version 1.1, MIT Future License (FSL-1.1-MIT): public, source-available code that converts to the MIT license two years after each release. Pinar Cloud now asks for a new acceptance of the 2026-11-27 terms. The install scripts verify the release manifest and each artifact's sha256 before installing or running anything.",
+          title: "Pinar's source code is public",
         },
         "assistant-code-mode": {
           description:
-            "With PINAR_ASSISTANT_CODE_MODE=on, the assistant drives its tools through code mode, and the local MCP now defaults to it: the catalog lists only pinar.search and pinar.execute, agents write JavaScript with up to 50 write attempts per run (writes take effect immediately and are not transactional; the result counts the writes that succeeded), and a failing script returns an error carrying the status, the code, the writes and the host calls instead of a successful result. The same surface is available in Pinar Cloud with PINAR_MCP_CODE_MODE=on; PINAR_MCP_CODE_MODE=off restores the classic catalog.",
+            "With PINAR_ASSISTANT_CODE_MODE=on, the assistant drives its tools through code mode, and the local MCP now defaults to it: the catalog lists only pinar.search and pinar.execute, agents write JavaScript with up to 50 write attempts per run (writes take effect immediately and are not transactional; the result counts the writes that succeeded), each run is capped at a 20,000-character script and 128 host calls, and a failing script returns an error carrying the status, the code, the writes and the host calls instead of a successful result. The same surface is available in Pinar Cloud with PINAR_MCP_CODE_MODE=on; PINAR_MCP_CODE_MODE=off restores the classic catalog.",
           title: "Code mode in the assistant and the MCP",
         },
         "assistant-sequence-cards": {
@@ -40,12 +40,12 @@ const locale = {
         },
         "assistant-history-polish": {
           description:
-            "Replayed turns keep the question's text, the history records whether a card's text was written by the model or is a fallback instead of dropping it, a GFM-heavy preamble no longer duplicates the question, and an answer that claims a proposal the turn did not create is flagged below the reply. The prompt now asks for the choices as a card (not plain-text options), keeps a reply that asks and a follow-up confirm in the history, and answers without tools on the last step of a turn; its messages align with the prompt box, the trash button has its own hover surface, and the OpenAI fallback chain adds gpt-6-luna.",
+            "Replayed turns keep the question's text, the history records whether a card's text was written by the model or is a fallback instead of dropping it, a GFM-heavy preamble no longer duplicates the question, and an answer that claims a proposal the turn did not create is flagged below the reply. The prompt now asks for the choices as a card (not plain-text options), keeps a reply that asks and a follow-up confirm in the history, and answers without tools on the last step of a turn; its messages align with the prompt box, the trash button has its own hover surface, and the OpenAI fallback chain gains another model.",
           title: "A more faithful assistant",
         },
         "ai-settings-model-list": {
           description:
-            "AI settings offers the models your endpoint actually exposes as a list, with free text as the alternative. Models are filtered by kind (a language model for the assistant, a transcription model for voice), unknown types no longer hide a model from the fields, and saving the Off mode confirms the AI is off without asking for a key. When you save without testing, the confirmation no longer claims a tested connection. Local calls to the OpenCode Go endpoint now send the session header, so chat, transcription, model listing, connection tests and captions work there.",
+            "AI settings offer the models your endpoint actually exposes as a list, with free text as the alternative. Models are filtered by kind (a language model for the assistant, a transcription model for voice), unknown types no longer hide a model from the fields, and saving “Disabled” confirms the AI is off without asking for a key. When you save without testing, the confirmation no longer claims a tested connection. Local calls to the OpenCode Go endpoint now send the session header, so chat, transcription, model listing, connection tests and pin image descriptions work there.",
           title: "A model list that fits your endpoint",
         },
         "voice-recording-bar": {
@@ -55,19 +55,19 @@ const locale = {
         },
         "cloud-shot-privacy": {
           description:
-            "A shot is now served only to the session that created it: cache on links is private, the server assembles the shot URL, and Pinar Cloud no longer trusts the client-supplied shot ID or byte size. Image 404s and token-authenticated reads are no longer cached, and each session's ID is reserved atomically before its image is touched.",
+            "A shot is now served only to the session that created it: cache on links is private, the server assembles the shot URL, and Pinar Cloud no longer trusts the client-supplied shot ID or byte size. Image 404s and token-authenticated reads are no longer cached, and each session's ID is reserved atomically before accessing the image.",
           title: "Cloud shots stay private to their sessions",
         },
         "local-collections-api": {
           description:
-            "The local server now answers GET /api/collections/:id, so scripts and tooling can fetch a collection instead of only listing or creating blindly.",
-          title: "Read a collection from the local server",
+            "The local server now answers GET /api/collections/:id, so scripts and tooling can fetch a collection instead of only listing or creating blindly. The CLI and the tray app also pin the local server's bind to 127.0.0.1 even when the environment exports HOST or NITRO_HOST, so it stays reachable only from its own machine. On a self-hosted EdgeR install, the installer now takes the hosts behind AI_BASE_URL and S3_ENDPOINT (https only, deduplicated) into the deployed manifest's allowNet egress list.",
+          title: "Read a collection locally, with the server's hosts kept tight",
         },
       },
       summary:
-        "The assistant now asks and confirms step by step, stays faithful in history, and answers even at the step cap. The local and cloud MCP run code mode now, AI settings offer a filtered model list, the voice bar matches the extension, cloud shots stay private to their sessions, and Pinar is open source under FSL-1.1-MIT — with a new acceptance required in Pinar Cloud.",
+        "The assistant now asks and confirms step by step, stays faithful in history, and answers even at the step cap. The local MCP runs code mode by default, and Pinar Cloud offers it with PINAR_MCP_CODE_MODE=on; AI settings offer a filtered model list, the voice bar matches the extension, cloud shots stay private to their sessions, and Pinar's source code is public under FSL-1.1-MIT — with a new acceptance required in Pinar Cloud.",
       title:
-        "An assistant that asks step by step, MCP code mode, and an open-source Pinar",
+        "An assistant that asks step by step, MCP code mode, and Pinar's source code goes public",
     },
     "v0.10.1": {
       changes: {

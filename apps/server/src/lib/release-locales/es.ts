@@ -24,14 +24,14 @@ const locale = {
   releases: {
     "v0.11.0": {
       changes: {
-        "open-source-licensing": {
+        "public-source-licensing": {
           description:
-            "El código fuente se publica en github.com/zommehq/pinar bajo la Functional Source License 1.1 con MIT Future License (FSL-1.1-MIT), convirtiéndose en la licencia MIT dos años después de cada versión. Pinar Cloud ahora pide una nueva aceptación de los términos de 2026-11-27.",
-          title: "Pinar es de código abierto",
+            "El código fuente se publica en github.com/zommehq/pinar bajo la Functional Source License, Version 1.1, MIT Future License (FSL-1.1-MIT): es código fuente público, que se convierte en la licencia MIT dos años después de cada versión. Pinar Cloud ahora pide una nueva aceptación de los términos de 2026-11-27. Los scripts de instalación verifican el manifiesto de la versión y el sha256 de cada artefacto antes de instalar o ejecutar nada.",
+          title: "El código fuente de Pinar es público",
         },
         "assistant-code-mode": {
           description:
-            "Con PINAR_ASSISTANT_CODE_MODE=on, el asistente conduce sus herramientas mediante modo de código, y el MCP local ahora usa ese modo por defecto: el catálogo solo lista pinar.search y pinar.execute, los agentes escriben JavaScript con hasta 50 intentos de escritura por ejecución (las escrituras surten efecto inmediato y no son transaccionales; el resultado cuenta las que tuvieron éxito), y un script que falla devuelve un error con el estado, el código, las escrituras y las llamadas al host, en lugar de un resultado exitoso. La misma superficie está disponible en Pinar Cloud con PINAR_MCP_CODE_MODE=on; PINAR_MCP_CODE_MODE=off restaura el catálogo clásico.",
+            "Con PINAR_ASSISTANT_CODE_MODE=on, el asistente conduce sus herramientas mediante modo de código, y el MCP local ahora usa ese modo por defecto: el catálogo solo lista pinar.search y pinar.execute, los agentes escriben JavaScript con hasta 50 intentos de escritura por ejecución (las escrituras surten efecto inmediato y no son transaccionales; el resultado cuenta las que tuvieron éxito), cada ejecución tiene un tope de un script de 20.000 caracteres y 128 llamadas al host, y un script que falla devuelve un error con el estado, el código, las escrituras y las llamadas al host, en lugar de un resultado exitoso. Las mismas dos herramientas están disponibles en Pinar Cloud con PINAR_MCP_CODE_MODE=on; PINAR_MCP_CODE_MODE=off restaura el catálogo clásico.",
           title: "Modo de código en el asistente y el MCP",
         },
         "assistant-sequence-cards": {
@@ -41,12 +41,12 @@ const locale = {
         },
         "assistant-history-polish": {
           description:
-            "Los turnos reanudados conservan el texto de la pregunta, el historial registra si el texto de una tarjeta lo escribió el modelo o es texto de respaldo, en lugar de descartarlo, un preámbulo con GFM ya no duplica la pregunta, y una respuesta que afirma una propuesta que el turno no creó se marca debajo de la respuesta. El prompt ahora pide las opciones como una tarjeta (no como opciones en texto), conserva una respuesta que pregunta y una confirmación siguiente en el historial, y responde sin herramientas en el último paso del turno; sus mensajes se alinean con el cuadro de indicaciones, la papelera tiene su propia superficie de hover y la cadena de respaldo de OpenAI añade gpt-6-luna.",
+            "Los turnos reproducidos conservan el texto de la pregunta, el historial registra si el texto de una tarjeta lo escribió el modelo o es texto de respaldo, en lugar de descartarlo, un preámbulo con GFM ya no duplica la pregunta, y una respuesta que afirma una propuesta que el turno no creó se marca debajo de la respuesta. El prompt ahora pide las opciones como una tarjeta (no como opciones en texto), conserva una respuesta que pregunta y una confirmación siguiente en el historial, y responde sin herramientas en el último paso del turno; sus mensajes se alinean con el cuadro de indicaciones, la papelera tiene su propia superficie de hover y la cadena de respaldo de OpenAI gana un modelo más.",
           title: "Un asistente más fiel",
         },
         "ai-settings-model-list": {
           description:
-            "Los ajustes de IA ofrecen como lista los modelos que realmente expone tu endpoint, con texto libre como alternativa. Los modelos se filtran por tipo (un modelo de lenguaje para el asistente, un modelo de transcripción para la voz), los tipos desconocidos ya no ocultan un modelo de los campos, y guardar el modo Desactivado confirma que la IA está desactivada sin pedir clave. Cuando guardas sin probar, la confirmación ya no afirma una conexión probada. Las llamadas locales al endpoint OpenCode Go ahora envían la cabecera de sesión, así que chat, transcripción, listado de modelos, pruebas de conexión y subtítulos funcionan ahí.",
+            "Los ajustes de IA ofrecen como lista los modelos que realmente expone tu endpoint, con texto libre como alternativa. Los modelos se filtran por tipo (un modelo de lenguaje para el asistente, un modelo de transcripción para la voz), los tipos desconocidos ya no ocultan un modelo de los campos, y guardar “Desactivada” confirma que la IA está desactivada sin pedir clave. Cuando guardas sin probar, la confirmación ya no afirma una conexión probada. Las llamadas locales al endpoint OpenCode Go ahora envían la cabecera de sesión, así que chat, transcripción, listado de modelos, pruebas de conexión y las descripciones de las imágenes de los pins funcionan ahí.",
           title: "Una lista de modelos que se ajusta a tu endpoint",
         },
         "voice-recording-bar": {
@@ -61,14 +61,14 @@ const locale = {
         },
         "local-collections-api": {
           description:
-            "El servidor local ahora responde a GET /api/collections/:id, para que los scripts y las herramientas obtengan una colección en lugar de solo listarla o crearla a ciegas.",
-          title: "Lee una colección del servidor local",
+            "El servidor local ahora responde a GET /api/collections/:id, para que los scripts y las herramientas obtengan una colección en lugar de solo listarla o crearla a ciegas. La CLI y la app de la bandeja también fijan el bind del servidor local a 127.0.0.1 incluso cuando el entorno exporta HOST o NITRO_HOST, para que siga siendo accesible solo desde su propia máquina. En una instalación EdgeR autoalojada, el instalador ahora lleva al allowNet de egreso del manifiesto desplegado los hosts detrás de AI_BASE_URL y S3_ENDPOINT (solo https, sin duplicar).",
+          title: "Lee colecciones en local, con los hosts del servidor más estrechos",
         },
       },
       summary:
-        "El asistente ahora pregunta y confirma paso a paso, permanece fiel en el historial y responde incluso en el límite de pasos. El MCP local y el de la nube ejecutan modo de código, los ajustes de IA ofrecen una lista de modelos filtrada, la barra de voz coincide con la extensión, las capturas de la nube permanecen privadas para sus sesiones y Pinar es de código abierto bajo FSL-1.1-MIT — con una nueva aceptación requerida en Pinar Cloud.",
+        "El asistente ahora pregunta y confirma paso a paso, permanece fiel en el historial y responde incluso en el límite de pasos. El MCP local ejecuta el modo de código por defecto, y Pinar Cloud lo ofrece con PINAR_MCP_CODE_MODE=on; los ajustes de IA ofrecen una lista de modelos filtrada, la barra de voz coincide con la extensión, las capturas de la nube permanecen privadas para sus sesiones y el código fuente de Pinar es público bajo FSL-1.1-MIT — con una nueva aceptación requerida en Pinar Cloud.",
       title:
-        "Un asistente que pregunta paso a paso, modo de código MCP y un Pinar de código abierto",
+        "Un asistente que pregunta paso a paso, modo de código MCP y el código fuente público de Pinar",
     },
     "v0.10.1": {
       changes: {
