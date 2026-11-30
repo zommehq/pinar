@@ -3957,6 +3957,25 @@ describe("Cloud MCP code mode surface", () => {
     } finally { db.close(); }
   });
 
+  test("instructions name every key a failing script result really carries", async () => {
+    const db = migratedDatabase();
+    try {
+      const env: CloudEnv = { ...await seedMcpWorkspace(db), PINAR_MCP_CODE_MODE: "on" };
+      const client = await codeClient(env);
+      const failed = await client.executeError('return await pinar.renameBatch({ batchId: "missing", label: "Ignored" });');
+      const keys = Object.keys(failed).sort();
+      assert.deepEqual(keys, ["code", "hostCalls", "message", "status", "writes"]);
+      // Extract the documented JSON object from the served code-mode instructions (codeClient's
+      // handshake asserts the served text equals CODE_MODE_SERVER_INSTRUCTIONS) and require
+      // exactly the keys the real failure payload carries.
+      assert.match(CODE_MODE_SERVER_INSTRUCTIONS, /isError/);
+      const documented = CODE_MODE_SERVER_INSTRUCTIONS.match(/A failed pinar\.execute script returns a tool result with isError whose text is JSON \{([^}]*)\}/);
+      assert.ok(documented, "the served instructions document the script-failure JSON object");
+      assert.deepEqual(documented[1].split(",").sort(), keys);
+      assert.doesNotMatch(CODE_MODE_SERVER_INSTRUCTIONS, /reports script errors in its result/);
+    } finally { db.close(); }
+  });
+
   for (const change of ["key revocation", "issuer revocation", "key expiry", "key expiry during final read"] as const) {
     test(`refuses per-call authorization change: ${change}`, async () => {
       const db = migratedDatabase();

@@ -459,6 +459,51 @@ describe("local MCP endpoint", () => {
     assert.deepEqual(historyDatabase().listCollections(projectId).map(({ name }) => name), ["Kept"]);
   });
 
+  test("instructions name every key a failing script result really carries", async () => {
+    delete process.env.PINAR_MCP_CODE_MODE;
+    const failure = await callTool("pinar.execute", {
+      js: 'return await pinar.renameCollection({ collectionId: "missing", name: "Missing" });',
+    });
+    assert.equal(failure.isError, true, failure.text);
+    const payload = JSON.parse(failure.text) as Record<string, unknown>;
+    assert.equal(payload.status, "error");
+    const keys = Object.keys(payload).sort();
+    assert.deepEqual(keys, ["code", "hostCalls", "message", "status", "writes"]);
+    // The comparison runs on the instructions the surface really serves: extract the documented
+    // JSON object from the code-mode handshake and require exactly the keys the real failure
+    // payload carries, so dropping a key from either side fails.
+    const handshake = await request("/api/mcp", {
+      body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "initialize", params: INITIALIZE_PARAMS }),
+      headers: { accept: MCP_ACCEPT, "content-type": "application/json" },
+      method: "POST",
+    });
+    assert.equal(handshake.status, 200);
+    const initialized = (await handshake.json()) as Record<string, unknown>;
+    assert.ok(isRecord(initialized.result), "the handshake carries a result");
+    assert.equal(typeof initialized.result.instructions, "string", "the handshake carries instructions");
+    const instructions = initialized.result.instructions as string;
+    assert.match(instructions, /isError/);
+    const documented = instructions.match(/A failed script returns a tool result with isError whose text is JSON \{([^}]*)\}/);
+    assert.ok(documented, "the served instructions document the script-failure JSON object");
+    assert.deepEqual(documented[1].split(",").sort(), keys);
+    assert.ok(!instructions.includes("reports script errors in its result"));
+
+    // Classic mode (no code mode) keeps its pre-code-mode instructions byte-identical.
+    process.env.PINAR_MCP_CODE_MODE = "off";
+    mcpSessionId = null;
+    const classic = await request("/api/mcp", {
+      body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "initialize", params: INITIALIZE_PARAMS }),
+      headers: { accept: MCP_ACCEPT, "content-type": "application/json" },
+      method: "POST",
+    });
+    assert.equal(classic.status, 200);
+    const classicBody = (await classic.json()) as Record<string, unknown>;
+    assert.equal(
+      (isRecord(classicBody.result) ? classicBody.result.instructions : undefined) ?? null,
+      "Pinar Local tools read and write on this computer over loopback without login. Agent authorship via agentName, where accepted, is informational.",
+    );
+  });
+
   test("code mode rejects a browser origin outside loopback", async () => {
     delete process.env.PINAR_MCP_CODE_MODE;
     const response = await request("/api/mcp", {
