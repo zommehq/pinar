@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseVisualCapture, VISUAL_CONTEXT_FIXTURES } from "@pinar/shared";
@@ -15,7 +15,8 @@ for (const mode of ["local", "cloud"]) test(`${mode}: progressive screenshots fo
   const identity = { id: `ins_${"C".repeat(24)}`, token: `pit_${"c".repeat(43)}` };
   const headers = mode === "cloud" ? { authorization: `Bearer ${identity.token}`, "x-pinar-installation-id": identity.id } : {};
   const env = { AUTH_PEPPER: "isolated-session-contract" };
-  process.env.PINAR_HOME = mkdtempSync(join(tmpdir(), "pinar-session-contract-"));
+  const home = mkdtempSync(join(tmpdir(), "pinar-session-contract-"));
+  process.env.PINAR_HOME = home;
   resetLocalApiForTests();
   resetCloudMemoryStateForTests();
   const request = (path: string, body?: unknown, method = body ? "POST" : "GET") => {
@@ -142,6 +143,7 @@ for (const mode of ["local", "cloud"]) test(`${mode}: progressive screenshots fo
     resetCloudMemoryStateForTests();
     if (previousHome === undefined) delete process.env.PINAR_HOME;
     else process.env.PINAR_HOME = previousHome;
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -157,7 +159,8 @@ for (const mode of ["local", "cloud"]) test(`${mode}: batch handoff lists captur
   const identity = { id: `ins_${"O".repeat(24)}`, token: `pit_${"o".repeat(43)}` };
   const headers = mode === "cloud" ? { authorization: `Bearer ${identity.token}`, "x-pinar-installation-id": identity.id } : {};
   const env = { AUTH_PEPPER: "isolated-session-ordering" };
-  process.env.PINAR_HOME = mkdtempSync(join(tmpdir(), "pinar-session-ordering-"));
+  const home = mkdtempSync(join(tmpdir(), "pinar-session-ordering-"));
+  process.env.PINAR_HOME = home;
   resetLocalApiForTests();
   resetCloudMemoryStateForTests();
   const request = (path: string, body?: unknown, method = body ? "POST" : "GET") => {
@@ -221,6 +224,7 @@ for (const mode of ["local", "cloud"]) test(`${mode}: batch handoff lists captur
     resetCloudMemoryStateForTests();
     if (previousHome === undefined) delete process.env.PINAR_HOME;
     else process.env.PINAR_HOME = previousHome;
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -245,7 +249,8 @@ for (const mode of ["local", "cloud"]) test(`${mode}: repeated pin id across cap
   const identity = { id: `ins_${"R".repeat(24)}`, token: `pit_${"r".repeat(43)}` };
   const headers = mode === "cloud" ? { authorization: `Bearer ${identity.token}`, "x-pinar-installation-id": identity.id } : {};
   const env = { AUTH_PEPPER: "isolated-repeat-pin-contract" };
-  process.env.PINAR_HOME = mkdtempSync(join(tmpdir(), "pinar-repeat-pin-contract-"));
+  const home = mkdtempSync(join(tmpdir(), "pinar-repeat-pin-contract-"));
+  process.env.PINAR_HOME = home;
   resetLocalApiForTests();
   resetCloudMemoryStateForTests();
   const request = (path: string, body?: unknown, method = body ? "POST" : "GET") => {
@@ -319,5 +324,6 @@ for (const mode of ["local", "cloud"]) test(`${mode}: repeated pin id across cap
     resetCloudMemoryStateForTests();
     if (previousHome === undefined) delete process.env.PINAR_HOME;
     else process.env.PINAR_HOME = previousHome;
+    rmSync(home, { recursive: true, force: true });
   }
 });

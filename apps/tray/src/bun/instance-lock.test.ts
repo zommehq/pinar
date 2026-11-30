@@ -1,12 +1,21 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { claimInstanceLock, isPinarTrayImage, processIsAlive } from "./instance-lock";
 
+// Suite-owned temp fixtures are removed by the runner's afterEach hook, on pass and on failure.
+const tempDirs: string[] = [];
+
 function lockPath() {
-	return join(mkdtempSync(join(tmpdir(), "pinar-instance-lock-")), "tray.pid");
+	const dir = mkdtempSync(join(tmpdir(), "pinar-instance-lock-"));
+	tempDirs.push(dir);
+	return join(dir, "tray.pid");
 }
+
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("tray instance lock", () => {
 	test("first instance claims the lock", async () => {
