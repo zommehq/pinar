@@ -1,7 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 const createdAt = "2026-08-18T00:00:00.000Z";
 const privateOwner = "owner-private-do-not-expose";
+const run = Date.now().toString(36);
+const createdCollections: string[] = [];
+const createdProjects: string[] = [];
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.clear());
@@ -41,6 +44,32 @@ test.beforeEach(async ({ page }) => {
     },
   }));
 });
+
+test.afterEach(async ({ request }) => {
+  const leftovers: string[] = [];
+  for (const id of createdCollections.splice(0)) {
+    const response = await request.delete(`/api/collections/${encodeURIComponent(id)}`);
+    if (response.status() !== 200) leftovers.push(`collection ${id}: answered ${response.status()}`);
+  }
+  for (const id of createdProjects.splice(0)) {
+    const response = await request.delete(`/api/projects/${encodeURIComponent(id)}`);
+    if (response.status() !== 200) leftovers.push(`project ${id}: answered ${response.status()}`);
+  }
+  expect(leftovers, "cleanup left these behind").toEqual([]);
+});
+
+// One POST from the page, the way the workspace does it.
+async function postFromPage<T>(page: Page, path: string, body: unknown): Promise<T> {
+  return page.evaluate(async ({ body, path }) => {
+    const response = await fetch(path, {
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    if (!response.ok) throw new Error(`${path} answered ${response.status}`);
+    return response.json();
+  }, { body, path });
+}
 
 test("missing, expired and foreign session ids fail with the same safe public state", async ({ page }) => {
   for (const id of ["missing-session", "expired-session", "foreign-session"]) {
@@ -82,27 +111,16 @@ test("Markdown for absent or expired sessions returns 404 without content leakag
 });
 
 test("an aggregate that remains after retention explains that its collection is empty", async ({ page }) => {
-  await page.route("**/api/public/collections/empty-after-retention", (route) => route.fulfill({
-    json: {
-      collection: {
-        createdAt,
-        id: "empty-after-retention",
-        isProtected: false,
-        name: "Retained collection",
-        ownerId: "ins_unavailable",
-        parentId: null,
-        position: 1,
-        projectId: "prj_archive",
-        sessions: [],
-        updatedAt: createdAt,
-      },
-      ok: true,
-    },
-  }));
+  const label = `${run} retained`;
+  await page.goto("/");
+  const { project } = await postFromPage<{ project: { id: string; name: string } }>(page, "/api/projects", { name: `Retained ${label}` });
+  createdProjects.push(project.id);
+  const { collection: retained } = await postFromPage<{ collection: { id: string; name: string } }>(page, `/api/projects/${project.id}/collections`, { name: `Retained collection ${label}` });
+  createdCollections.push(retained.id);
 
-  await page.goto("/c/empty-after-retention");
+  await page.goto(`/c/${retained.id}`);
 
-  await expect(page.getByRole("heading", { name: "Retained collection" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: retained.name })).toBeVisible();
   await expect(page.getByText("0 sessions", { exact: true })).toBeVisible();
   await expect(page.getByText("No sessions in this collection.", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { exact: true, name: "Open" })).toHaveCount(0);

@@ -3189,7 +3189,11 @@ describe("assistant code-mode switch in the turn", () => {
         assert.ok((await readSse(response)).includes("ok"));
         if (codeMode) {
           assert.deepEqual(offered[0], ["pinar_ask", "pinar_execute"], "ask stays when the turn can emit");
-          assert.ok(systems[0]!.startsWith(ASSISTANT_SYSTEM_PROMPT));
+          // With code mode on the prompt is the filtered base: it names no
+          // direct tool the turn does not offer.
+          for (const directTool of ["pinar_list_projects", "pinar_list_collections", "pinar_list_batches", "pinar_list_sessions", "pinar_pins_search", "pinar_move_session", "pinar_move_sessions", "pinar_delete_collection", "pinar_delete_collections"]) {
+            assert.ok(!systems[0]!.includes(directTool), `the code-mode prompt must not name ${directTool}`);
+          }
           assert.ok(systems[0]!.includes("pinar_execute"));
         } else {
           assert.ok(offered[0]!.includes("pinar_list_sessions"));

@@ -3,14 +3,15 @@ import { primaryNavigationItem } from "../helpers/ui";
 
 const PINAR_CLOUD_ORIGIN = "https://pinar.dev";
 
-test("local landing keeps workspace access without store, plans or sign-in", async ({ page }) => {
+test("local landing keeps workspace access without plans or sign-in", async ({ page }) => {
   await page.goto("/");
 
   const main = page.getByRole("main");
   await expect(main.getByRole("link", { name: "Open local dashboard", exact: true })).toHaveAttribute("href", "/app");
   await expect(main.getByRole("link", { name: "Sign in", exact: true })).toHaveCount(0);
   await expect(main.getByRole("link", { name: "Compare plans", exact: true })).toHaveCount(0);
-  await expect(main.getByRole("link", { name: /Chrome Web Store|Install/i })).toHaveCount(0);
+  await expect(main.getByRole("link", { name: "Install Chrome extension", exact: true })).toHaveAttribute("href", /chromewebstore.google.com/);
+  await expect(main.getByRole("link", { name: /Chrome Web Store|Install/i })).toHaveCount(1);
   await expect(page.getByRole("heading", { name: "Share when you need to" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Private by default" })).toBeVisible();
   await expect(await primaryNavigationItem(page, "Open app")).toBeVisible();

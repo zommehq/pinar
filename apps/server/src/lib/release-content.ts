@@ -87,6 +87,20 @@ export interface ReleaseContent {
 
 export const releaseDefinitions = [
   {
+    tag: "v0.11.0",
+    date: "2026-11-29",
+    changes: [
+      "public-source-licensing",
+      "assistant-code-mode",
+      "assistant-sequence-cards",
+      "assistant-history-polish",
+      "ai-settings-model-list",
+      "voice-recording-bar",
+      "cloud-shot-privacy",
+      "local-collections-api",
+    ],
+  },
+  {
     tag: "v0.10.1",
     date: "2026-11-08",
     changes: ["assistant-history-view", "assistant-history-preservation"],

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMCPClient } from "@tanstack/ai-mcp";
-import { handleMcpProtocolRequest, McpToolError, type McpProtocolHandlers } from "./mcp-protocol";
+import { codeModeMcpHandlers } from "./code-mode/mcp-surface";
+import { handleMcpProtocolRequest, McpToolError, type McpProtocolHandlers, type McpToolDefinition } from "./mcp-protocol";
 
 const MCP_ACCEPT = "application/json, text/event-stream";
 const INITIALIZE_PARAMS = { capabilities: {}, clientInfo: { name: "protocol-test", version: "0.0.0" }, protocolVersion: "2025-11-25" };
@@ -436,6 +437,57 @@ describe("MCP transport over a real HTTP endpoint", () => {
     const block = (result.content as Array<{ text?: string }>)[0];
     assert.match(String(block?.text), /"principal":"alice"/);
     await client.close();
+  });
+});
+
+describe("code mode error and audit path", () => {
+  const LIST_SESSIONS: McpToolDefinition = { description: "List stored sessions.", inputSchema: { properties: {}, required: [], type: "object" }, name: "pinar.list_sessions" };
+
+  function codeModeHandlers(outcome: "ok" | "error", events: Array<{ outcome: string; tool: string }>): McpProtocolHandlers {
+    return {
+      ...codeModeMcpHandlers({
+        callTool: async () => ({}),
+        isRead: (name) => name === LIST_SESSIONS.name,
+        run: async () => outcome === "ok"
+          ? { hostCalls: 1, status: "ok", value: "done" }
+          : { code: "script_error", hostCalls: 1, message: "boom", status: "error" },
+        tools: [LIST_SESSIONS],
+      }),
+      onTool: (name, result, _ms) => events.push({ outcome: result, tool: name }),
+    };
+  }
+
+  test("a failed script is an isError result with the bounded diagnostic and an error audit", async () => {
+    const events: Array<{ outcome: string; tool: string }> = [];
+    const handlers = codeModeHandlers("error", events);
+    const session = await openSession(handlers);
+    const response = await handleMcpProtocolRequest(
+      mcpRequest(BASE, { id: 1, jsonrpc: "2.0", method: "tools/call", params: { arguments: { js: "return 1;" }, name: "pinar.execute" } }, { "mcp-session-id": session }),
+      handlers,
+    );
+    assert.equal(response.status, 200);
+    const body = await jsonBody(response);
+    const result = body.result as { isError?: boolean; content?: Array<{ text?: string }> };
+    assert.equal(result.isError, true, JSON.stringify(result));
+    const parsed = JSON.parse(String(result.content?.[0]?.text)) as { code?: string; hostCalls?: number; message?: string; status?: string };
+    assert.deepEqual(parsed, { code: "script_error", hostCalls: 1, message: "boom", status: "error" });
+    assert.deepEqual(events, [{ outcome: "error", tool: "pinar.execute" }]);
+  });
+
+  test("a successful script keeps the normal result and an ok audit", async () => {
+    const events: Array<{ outcome: string; tool: string }> = [];
+    const handlers = codeModeHandlers("ok", events);
+    const session = await openSession(handlers);
+    const response = await handleMcpProtocolRequest(
+      mcpRequest(BASE, { id: 2, jsonrpc: "2.0", method: "tools/call", params: { arguments: { js: "return 1;" }, name: "pinar.execute" } }, { "mcp-session-id": session }),
+      handlers,
+    );
+    assert.equal(response.status, 200);
+    const body = await jsonBody(response);
+    const result = body.result as { isError?: boolean; content?: Array<{ text?: string }> };
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.deepEqual(JSON.parse(String(result.content?.[0]?.text)), { hostCalls: 1, status: "ok", value: "done" });
+    assert.deepEqual(events, [{ outcome: "ok", tool: "pinar.execute" }]);
   });
 });
 

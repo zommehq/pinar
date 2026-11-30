@@ -1054,6 +1054,7 @@ describe("assistant messages with proposals and asks", () => {
     ["link", "I have one detail. Which [collection](https://example.test/)?"],
     ["code", "I have one detail. Which `collection`?"],
     ["heading, case and whitespace", "I have one detail.\n\n### WHICH   collection?"],
+    ["strikethrough", "Which ~~collection~~?"],
   ]) {
     test(`a question already visible in Markdown ${format} appears once`, () => {
       const markup = renderToStaticMarkup(createElement(AssistantMessages, {
@@ -1737,6 +1738,35 @@ describe("assistant live Trace (only while the chat works)", () => {
       for (const leak of ["pinar_execute", "SECRET_SCRIPT", "SECRET_DATA"]) {
         expect(markup).not.toContain(leak);
       }
+    }
+  });
+
+  test("a failed pinar_execute step renders as failed, never as done", () => {
+    const executePart = (toolCallId: string, state: string) => ({
+      input: { js: "SECRET_SCRIPT" },
+      ...(state === "output-error" ? { errorText: "SECRET_ERROR_TEXT" } : {}),
+      state,
+      toolCallId,
+      toolName: "pinar_execute",
+      type: "dynamic-tool",
+    }) as unknown as TestMessage["parts"][number];
+    const failed = [
+      userMessage("u1", "?"),
+      { id: "a1", parts: [executePart("c1", "output-error")], role: "assistant" },
+    ] as TestMessage[];
+    expect(assistantTurnTraceSteps(failed)).toEqual([
+      { id: "a1:c1", label: "assistant.step.execute", status: "error" },
+    ]);
+    const markup = renderToStaticMarkup(createElement(AssistantLiveTrace, {
+      current: "assistant.working",
+      description: null,
+      steps: assistantTurnTraceSteps(failed),
+      t,
+    }));
+    expect(markup).toMatch(/data-status="error"(?:(?!data-status=").)*data-icon="circle-alert"/);
+    expect(markup).toContain("assistant.stepFailed");
+    for (const leak of ["pinar_execute", "SECRET_SCRIPT", "SECRET_ERROR_TEXT"]) {
+      expect(markup).not.toContain(leak);
     }
   });
 

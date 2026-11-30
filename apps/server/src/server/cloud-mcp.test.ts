@@ -3916,6 +3916,11 @@ describe("Cloud MCP code mode surface", () => {
         assert.equal(isError, undefined);
         return value;
       },
+      async executeError(js: string, requestId?: string): Promise<CodeModeRunResult> {
+        const { isError, value } = await call("pinar.execute", { js }, requestId);
+        assert.equal(isError, true, "the call is refused: isError");
+        return value;
+      },
       async search(query?: string) {
         const { isError, value } = await call("pinar.search", query === undefined ? {} : { query });
         assert.equal(isError, undefined);
@@ -3949,6 +3954,25 @@ describe("Cloud MCP code mode surface", () => {
         assert.match(instructions, /writes.*counts write calls that completed successfully/);
         assert.doesNotMatch(instructions, /dispatched/);
       }
+    } finally { db.close(); }
+  });
+
+  test("instructions name every key a failing script result really carries", async () => {
+    const db = migratedDatabase();
+    try {
+      const env: CloudEnv = { ...await seedMcpWorkspace(db), PINAR_MCP_CODE_MODE: "on" };
+      const client = await codeClient(env);
+      const failed = await client.executeError('return await pinar.renameBatch({ batchId: "missing", label: "Ignored" });');
+      const keys = Object.keys(failed).sort();
+      assert.deepEqual(keys, ["code", "hostCalls", "message", "status", "writes"]);
+      // Extract the documented JSON object from the served code-mode instructions (codeClient's
+      // handshake asserts the served text equals CODE_MODE_SERVER_INSTRUCTIONS) and require
+      // exactly the keys the real failure payload carries.
+      assert.match(CODE_MODE_SERVER_INSTRUCTIONS, /isError/);
+      const documented = CODE_MODE_SERVER_INSTRUCTIONS.match(/A failed pinar\.execute script returns a tool result with isError whose text is JSON \{([^}]*)\}/);
+      assert.ok(documented, "the served instructions document the script-failure JSON object");
+      assert.deepEqual(documented[1].split(",").sort(), keys);
+      assert.doesNotMatch(CODE_MODE_SERVER_INSTRUCTIONS, /reports script errors in its result/);
     } finally { db.close(); }
   });
 
@@ -4006,7 +4030,7 @@ describe("Cloud MCP code mode surface", () => {
 
         const client = await codeClient(env, token);
         keyReads = 0; // Skip the handshake and count admission, then per-call lookup.
-        const refused = await client.execute(script);
+        const refused = await client.executeError(script);
         assert.equal(changed, true);
         assertScriptError(refused, "UNAUTHORIZED", 0);
         assert.equal(refused.hostCalls, 1);
@@ -4062,7 +4086,7 @@ describe("Cloud MCP code mode surface", () => {
     try {
       const env: CloudEnv = { ...await seedMcpWorkspace(db), PINAR_MCP_CODE_MODE: "on" };
       const client = await codeClient(env, MANAGE_TOKEN);
-      const result = await client.execute(`
+      const result = await client.executeError(`
         await pinar.createBatch({ label: "Completed" });
         await pinar.renameBatch({ batchId: "missing", label: "Ignored" });
       `);
@@ -4126,7 +4150,7 @@ describe("Cloud MCP code mode surface", () => {
           "SELECT attempts FROM auth_rate_limits WHERE action = 'agent_key_mcp' AND scope_hash = ?",
         ).get(keyId)?.attempts ?? 0;
         const before = attempts();
-        const result = await client.execute(`
+        const result = await client.executeError(`
           await pinar.createBatch({ label: "Completed" });
           await pinar.createBatch({ label: "Refused" });
         `);
@@ -4234,8 +4258,8 @@ describe("Cloud MCP code mode surface", () => {
       for (const [token, query] of [[TOKEN, ""], [MANAGE_TOKEN, "?toolsets=sessions"]]) {
         const client = await codeClient(env, token, query);
         assert.deepEqual((await client.search()).tools.filter((tool) => ["pinar.create_project", "pinar.delete_project"].includes(tool.name)), []);
-        assertScriptError(await client.execute('return await pinar.createProject({ name: "Excluded" });'), "invalid_call", 0);
-        assertScriptError(await client.execute('return await pinar.deleteProject({ projectId: "project_mcp" });'), "invalid_call", 0);
+        assertScriptError(await client.executeError('return await pinar.createProject({ name: "Excluded" });'), "invalid_call", 0);
+        assertScriptError(await client.executeError('return await pinar.deleteProject({ projectId: "project_mcp" });'), "invalid_call", 0);
         assert.deepEqual(db.query("SELECT id, name FROM projects ORDER BY id").all(), [{ id: "project_mcp", name: "MCP project" }]);
       }
       const allowed = await codeClient(env, MANAGE_TOKEN);
@@ -4259,13 +4283,13 @@ describe("Cloud MCP code mode surface", () => {
       ).run("key_collection", "usr_mcp", "Legacy collection key", await sha256(scopedToken), scopedToken.slice(0, 12), "collection_mcp", LATER, NOW);
       const client = await codeClient(env, scopedToken);
       assert.ok((await client.search()).tools.some((tool) => tool.name === "pinar.create_project"));
-      assertScriptError(await client.execute('return await pinar.createProject({ name: "Outside collection" });'), "script_error", 0);
+      assertScriptError(await client.executeError('return await pinar.createProject({ name: "Outside collection" });'), "script_error", 0);
       assert.equal(db.query("SELECT id FROM projects WHERE name = ?").get("Outside collection"), null);
 
       const own = await client.execute('return await pinar.listSessions({ collectionId: "collection_mcp", limit: 1 });');
       assert.equal(own.status, "ok");
       assert.deepEqual((own.value as { sessions: Array<{ id: string }> }).sessions.map((item) => item.id), ["session_mcp"]);
-      assertScriptError(await client.execute('return await pinar.listSessions({ collectionId: "collection_target" });'), "script_error", 0);
+      assertScriptError(await client.executeError('return await pinar.listSessions({ collectionId: "collection_target" });'), "script_error", 0);
     } finally { db.close(); }
   });
 
@@ -4278,7 +4302,7 @@ describe("Cloud MCP code mode surface", () => {
       db.query("INSERT INTO projects (id, owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
         .run("project_foreign", "usr_foreign", "Foreign project", NOW, NOW);
       const client = await codeClient(env, MANAGE_TOKEN);
-      assertScriptError(await client.execute('return await pinar.renameProject({ projectId: "project_foreign", name: "Rejected rename" });'), "script_error", 0);
+      assertScriptError(await client.executeError('return await pinar.renameProject({ projectId: "project_foreign", name: "Rejected rename" });'), "script_error", 0);
       assert.equal((await client.execute('return await pinar.renameProject({ projectId: "project_mcp", name: "Own rename" });')).status, "ok");
       assert.deepEqual(db.query("SELECT name FROM projects ORDER BY id").all(), [{ name: "Foreign project" }, { name: "Own rename" }]);
     } finally { db.close(); }
@@ -4296,7 +4320,7 @@ describe("Cloud MCP code mode surface", () => {
       assert.ok(issuer);
       const client = await codeClient(env, issuer.token);
       for (const scope of ["projects:write", "api_keys:write"]) {
-        assertScriptError(await client.execute(`return await pinar.createApiKey({ name: "Excluded child", scopes: ["${scope}"], expiresAt: "${LATER}" });`), "script_error", 0);
+        assertScriptError(await client.executeError(`return await pinar.createApiKey({ name: "Excluded child", scopes: ["${scope}"], expiresAt: "${LATER}" });`), "script_error", 0);
       }
       assert.deepEqual(db.query("SELECT id FROM agent_api_keys WHERE parent_key_id = ?").all(issuer.key.id), []);
       const allowed = await client.execute(`const child = await pinar.createApiKey({ name: "Contained child", scopes: ["projects:read"], expiresAt: "${LATER}" });
@@ -4312,7 +4336,7 @@ describe("Cloud MCP code mode surface", () => {
     try {
       const env: CloudEnv = { ...await seedMcpWorkspace(db), PINAR_MCP_CODE_MODE: "on" };
       const client = await codeClient(env, MANAGE_TOKEN);
-      const result = await client.execute(`for (let i = 1; i <= 51; i++) await pinar.createBatch({ label: "Script batch " + i });`);
+      const result = await client.executeError(`for (let i = 1; i <= 51; i++) await pinar.createBatch({ label: "Script batch " + i });`);
       assertScriptError(result, "write_limit", 50);
       assert.equal(result.hostCalls, 51);
       assert.deepEqual(db.query("SELECT label FROM batches WHERE label LIKE 'Script batch %'").all().map((row) => (row as { label: string }).label).sort(),
@@ -4345,7 +4369,7 @@ describe("Cloud MCP code mode surface", () => {
       assert.equal(logs.filter((line) => line.includes('tool="pinar.key_scope"') && line.endsWith('request="script-request" via="pinar.execute"')).length, 1);
       assert.equal(logs.filter((line) => /^mcp tool "pinar\.key_scope" ok \d+$/.test(line)).length, 1);
       assert.equal(logs.filter((line) => line.includes('tool="pinar.execute"') && line.endsWith('request="script-request"')).length, 1);
-      assertScriptError(await client.execute('return await pinar.renameBatch({ batchId: "missing", label: "Ignored" });', "denied-request"), "script_error", 0);
+      assertScriptError(await client.executeError('return await pinar.renameBatch({ batchId: "missing", label: "Ignored" });', "denied-request"), "script_error", 0);
       assert.equal(logs.filter((line) => line.includes('tool="pinar.rename_batch"') && line.endsWith('request="denied-request" via="pinar.execute"')).length, 1);
       assert.equal(logs.filter((line) => /^mcp tool "pinar\.rename_batch" error \d+$/.test(line)).length, 1);
       const before = logs.length;

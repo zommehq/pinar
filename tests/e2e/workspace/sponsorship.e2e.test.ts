@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
 
-test("the local Free session keeps Fair Source sponsorship visible", async ({ page }) => {
+test("the local Free session keeps Pinar development sponsorship visible", async ({ page }) => {
   const response = await page.request.get("/api/auth/session");
   expect(response.status()).toBe(200);
   expect(await response.json()).toMatchObject({ session: { kind: "local", plan: "free" } });
   await page.goto("/");
-  await expect(page.getByRole("region", { name: "Support Fair Source development" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Support Pinar development" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Buy Me a Coffee" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sponsor on GitHub" })).toBeVisible();
 });
@@ -25,7 +25,7 @@ test("a browser-only Pro response cannot replace the local SSR session", async (
   await page.getByRole("button", { name: "Language", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "Português" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("region", { name: "Support Fair Source development" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Support Pinar development" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Buy Me a Coffee" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sponsor on GitHub" })).toBeVisible();
   expect(requests).toBe(0);

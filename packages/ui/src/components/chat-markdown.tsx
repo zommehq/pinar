@@ -1,5 +1,5 @@
 // Copiado de zommehq/shared src/ui/components/ds/chat-markdown.tsx no commit c15fd2d (os componentes de chat da Skia), adaptado aos ícones lucide e aos tokens do Pinar.
-import { type HTMLAttributes, useMemo } from "react";
+import { isValidElement, type HTMLAttributes, type ReactNode, useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useHighlightedCode } from "../hooks/use-highlighted-code.js";
@@ -50,6 +50,13 @@ export interface ChatMarkdownProps {
  * `ScrollArea` do kit com barra horizontal (sem barra nativa); nenhuma coluna
  * é cortada.
  */
+
+/**
+ * The Markdown plugins the renderer parses with. The text projection below
+ * uses this same list, so the comparison text and the rendered text cannot
+ * drift apart (e.g. GFM strikethrough).
+ */
+export const chatMarkdownPlugins = [remarkGfm];
 
 const ALLOWED_LINK_PROTOCOL = /^(?:https?:|mailto:)/i;
 
@@ -239,9 +246,37 @@ ChatMarkdownProps & Omit<HTMLAttributes<HTMLDivElement>, "onError">) {
     // `space-y-3` dá o respiro entre blocos (só empurra irmãos: a primeira e
     // a última margem não somam ao padding externo, ex.: a bolha do chat).
     <div className={cn("space-y-3", className)} {...props}>
-      <ReactMarkdown components={components} remarkPlugins={[remarkGfm]}>
+      <ReactMarkdown components={components} remarkPlugins={chatMarkdownPlugins}>
         {markdown}
       </ReactMarkdown>
     </div>
   );
+}
+
+/**
+ * Achata a árvore renderizada no texto visível, seguindo as mesmas regras
+ * que `ChatMarkdown` mostra: `br` vira espaço, imagem mostra a alternativa,
+ * HTML cru é descartado (o default `skipHtml` do react-markdown) e qualquer
+ * outro nó contribui com o texto dos filhos.
+ */
+function markdownText(node: ReactNode): string {
+  if (typeof node === "string") return node;
+  if (typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(markdownText).join("");
+  if (!isValidElement<{ alt?: string; children?: ReactNode }>(node)) return "";
+  if (node.type === "br") return " ";
+  // ChatMarkdown displays the alternative text in place of an image.
+  if (node.type === "img") return node.props.alt ?? "";
+  return markdownText(node.props.children);
+}
+
+/**
+ * Plain-text projection of a Markdown document, built with exactly the same
+ * parsing options as the renderer (`chatMarkdownPlugins`). Used to compare a
+ * question already visible in the thread against the thread's text: the
+ * projection matches the rendered text for strikethrough, tables, task
+ * lists and autolinks.
+ */
+export function chatMarkdownText(markdown: string): string {
+  return markdownText(ReactMarkdown({ children: markdown, remarkPlugins: chatMarkdownPlugins }));
 }
