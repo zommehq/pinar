@@ -459,6 +459,38 @@ describe("local MCP endpoint", () => {
     assert.deepEqual(historyDatabase().listCollections(projectId).map(({ name }) => name), ["Kept"]);
   });
 
+  test("instructions name every key a failing script result really carries", async () => {
+    delete process.env.PINAR_MCP_CODE_MODE;
+    const failure = await callTool("pinar.execute", {
+      js: 'return await pinar.renameCollection({ collectionId: "missing", name: "Missing" });',
+    });
+    assert.equal(failure.isError, true, failure.text);
+    const payload = JSON.parse(failure.text) as Record<string, unknown>;
+    assert.equal(payload.status, "error");
+    const keys = Object.keys(payload).sort();
+    assert.deepEqual(keys, ["code", "hostCalls", "message", "status", "writes"]);
+    assert.match(LOCAL_MCP_INSTRUCTIONS, /isError/);
+    for (const key of keys) {
+      assert.ok(LOCAL_MCP_INSTRUCTIONS.includes(key), `instructions must name ${key}`);
+    }
+    assert.ok(!LOCAL_MCP_INSTRUCTIONS.includes("reports script errors in its result"));
+
+    // Classic mode (no code mode) keeps its pre-code-mode instructions byte-identical.
+    process.env.PINAR_MCP_CODE_MODE = "off";
+    mcpSessionId = null;
+    const classic = await request("/api/mcp", {
+      body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "initialize", params: INITIALIZE_PARAMS }),
+      headers: { accept: MCP_ACCEPT, "content-type": "application/json" },
+      method: "POST",
+    });
+    assert.equal(classic.status, 200);
+    const classicBody = (await classic.json()) as Record<string, unknown>;
+    assert.equal(
+      (isRecord(classicBody.result) ? classicBody.result.instructions : undefined) ?? null,
+      "Pinar Local tools read and write on this computer over loopback without login. Agent authorship via agentName, where accepted, is informational.",
+    );
+  });
+
   test("code mode rejects a browser origin outside loopback", async () => {
     delete process.env.PINAR_MCP_CODE_MODE;
     const response = await request("/api/mcp", {

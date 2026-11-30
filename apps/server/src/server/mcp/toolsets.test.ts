@@ -1,11 +1,31 @@
 import { expect, test } from "bun:test";
 import { USER_SCOPES, scopesForLegacyPermission } from "../../lib/agent-scopes";
+import { CODE_MODE_MAX_WRITES } from "../code-mode/executor";
 import { CLOUD_MCP_TOOLS } from "../mcp-tools-cloud";
-import { MCP_TOOLSETS, parseToolsets, SERVER_INSTRUCTIONS, toolsForScopes } from "./toolsets";
+import { MCP_TOOLSETS, parseToolsets, SERVER_INSTRUCTIONS, serverInstructions, toolsForScopes } from "./toolsets";
 
 test("server instructions describe structured tool errors and the response-size exception", () => {
   expect(SERVER_INSTRUCTIONS).toContain("tool results with isError, whose text is JSON {code,key}, except that a result over the response size limit returns a plain-text message");
   expect(SERVER_INSTRUCTIONS).not.toContain("writes may still return plain text");
+});
+
+test("code-mode instructions name the isError failure contract of pinar.execute", () => {
+  const codeMode = serverInstructions(CODE_MODE_MAX_WRITES);
+  for (const key of ["code", "hostCalls", "message", "status", "writes"]) {
+    expect(codeMode).toContain(key);
+  }
+  expect(codeMode).toContain("isError");
+  expect(codeMode).toContain("write_limit");
+  expect(codeMode).toContain("host_call_limit");
+  expect(codeMode).not.toContain("reports script errors in its result");
+  expect(SERVER_INSTRUCTIONS).not.toContain("reports script errors in its result");
+});
+
+test("classic instructions keep the pre-code-mode text byte-identical", () => {
+  expect(serverInstructions()).toBe(SERVER_INSTRUCTIONS);
+  expect(SERVER_INSTRUCTIONS).not.toContain("hostCalls");
+  expect(SERVER_INSTRUCTIONS).not.toContain("status,code,message,hostCalls,writes");
+  expect(SERVER_INSTRUCTIONS).not.toContain("pinar.execute");
 });
 
 test("parses strict, deduplicated selections with core always included", async () => {
