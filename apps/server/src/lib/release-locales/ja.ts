@@ -21,6 +21,19 @@ const locale = {
     whatChanged: "変更内容",
   },
   releases: {
+    "v0.11.1": {
+      changes: {
+        "desktop-release-windows": {
+          description:
+            "macOS、Windows、Linuxでアップデートすると、これまでPinar Cloudにのみ届いていたv0.11.0で発表されたすべてが使えるようになります。v0.11.0のデスクトップ版はWindowsインストーラーのビルドに失敗したため公開されませんでしたが、このバージョンでそのビルドが修正され、3つのプラットフォームすべてにアプリが届きます。",
+          title: "macOS・Windows・Linuxのデスクトップアプリ",
+        },
+      },
+      summary:
+        "macOS・Windows・Linuxのアプリが、これまでPinar Cloudにのみ届いていたv0.11.0で発表されたすべてを備えて公開されました。このバージョンは、v0.11.0のデスクトップ版の公開を妨げていたWindowsインストーラーのビルドを修正します。",
+      title:
+        "v0.11.0の変更内容を、デスクトップアプリにも",
+    },
     "v0.11.0": {
       changes: {
         "public-source-licensing": {

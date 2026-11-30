@@ -21,6 +21,18 @@ const locale = {
     whatChanged: "What changed",
   },
   releases: {
+    "v0.11.1": {
+      changes: {
+        "desktop-release-windows": {
+          description:
+            "Update on macOS, Windows, or Linux to get everything announced in v0.11.0, which until now had reached only Pinar Cloud: the v0.11.0 desktop release was not published because its Windows installer build failed, and this version fixes that build so the desktop apps go out for all three platforms.",
+          title: "Desktop apps for macOS, Windows, and Linux",
+        },
+      },
+      summary:
+        "The apps for macOS, Windows, and Linux are now published with everything announced in v0.11.0, which until now had reached only Pinar Cloud: this version fixes the Windows installer build that kept that release off the desktop.",
+      title: "The v0.11.0 changes, now on your desktop",
+    },
     "v0.11.0": {
       changes: {
         "public-source-licensing": {

@@ -23,6 +23,18 @@ const locale = {
     whatChanged: "Ce qui a changé",
   },
   releases: {
+    "v0.11.1": {
+      changes: {
+        "desktop-release-windows": {
+          description:
+            "Mettez à jour l’application sur macOS, Windows ou Linux pour bénéficier de tout ce qui a été annoncé dans la v0.11.0, qui jusqu’ici n’avait atteint que Pinar Cloud : la version bureau de la v0.11.0 n’a pas été publiée parce que la compilation de son installeur Windows a échoué, et cette version corrige cette compilation pour que les applications sortent sur les trois plateformes.",
+          title: "Applications de bureau pour macOS, Windows et Linux",
+        },
+      },
+      summary:
+        "Les applications pour macOS, Windows et Linux sont maintenant publiées avec tout ce qui a été annoncé dans la v0.11.0, qui jusqu’ici n’avait atteint que Pinar Cloud : cette version corrige la compilation de l’installeur Windows qui avait empêché la publication de la version bureau.",
+      title: "Les changements de la v0.11.0, maintenant sur votre bureau",
+    },
     "v0.11.0": {
       changes: {
         "public-source-licensing": {

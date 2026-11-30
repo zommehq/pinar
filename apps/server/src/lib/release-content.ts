@@ -87,6 +87,11 @@ export interface ReleaseContent {
 
 export const releaseDefinitions = [
   {
+    tag: "v0.11.1",
+    date: "2026-11-30",
+    changes: ["desktop-release-windows"],
+  },
+  {
     tag: "v0.11.0",
     date: "2026-11-29",
     changes: [
