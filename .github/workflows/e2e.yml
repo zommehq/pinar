@@ -2,7 +2,7 @@ name: E2E
 
 # Chromium-only Playwright suite. It runs on the release PR to main once it
 # leaves draft, on every new commit to that PR while it is not in draft, and on
-# every push to main. A pull request in draft, or based on any other branch
+# manual dispatch. A pull request in draft, or based on any other branch
 # (including the release/X.Y.Z PRs' base branch flow), skips the job.
 # No webkit/firefox/mobile project, no cloud suite, no secrets, no extra
 # network beyond bun install and the Playwright Chromium browsers.
@@ -10,9 +10,6 @@ name: E2E
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:

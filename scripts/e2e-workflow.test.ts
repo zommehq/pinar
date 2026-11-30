@@ -22,15 +22,14 @@ describe("E2E workflow", () => {
   const job = Object.values(parsed.jobs)[0] ?? {};
   const steps = job.steps ?? [];
 
-  test("runs on the four PR types and only on push to main", () => {
+  test("runs on the four PR types and on manual dispatch, never on push", () => {
     expect(parsed.on?.pull_request?.types).toEqual([
       "opened",
       "synchronize",
       "reopened",
       "ready_for_review",
     ]);
-    expect(parsed.on?.push?.branches).toEqual(["main"]);
-    expect(parsed.on?.push?.tags).toBeUndefined();
+    expect(parsed.on?.push).toBeUndefined();
     expect(parsed.on?.workflow_dispatch).not.toBeUndefined();
   });
 
@@ -109,5 +108,28 @@ describe("E2E workflow", () => {
   function mentionsSecret(value: unknown): boolean {
     const SECRET = /\bsecrets\s*(?:\.\s*\w+|\[)/;
     return SECRET.test(JSON.stringify(value ?? null));
+  }
+});
+
+// PIN-145: the push-to-main duplicate is removed. CI, Design gate and E2E run
+// on pull_request and on manual dispatch only; the merge is gated by the
+// merge-base check instead of a post-merge push run.
+describe("workflow triggers", () => {
+  const files = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/design-gate.yml",
+    ".github/workflows/e2e.yml",
+  ];
+
+  for (const file of files) {
+    test(`${file} triggers on pull_request and workflow_dispatch, never on push`, () => {
+      const parsed = Bun.YAML.parse(readFileSync(join(root, file), "utf8")) as {
+        on?: Record<string, unknown>;
+      };
+      const triggers = Object.keys(parsed.on ?? {});
+      expect(triggers).not.toContain("push");
+      expect(triggers).toContain("pull_request");
+      expect(triggers).toContain("workflow_dispatch");
+    });
   }
 });
