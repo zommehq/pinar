@@ -21,7 +21,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
 
 /* ------------------------------------------------------------------ *
  * producer config constants
@@ -30,7 +29,10 @@ import { join } from 'node:path';
 export const GENERATOR_NAME = 'pinar/npm-notices';
 export const GENERATOR_VERSION = '1';
 export const LOCKFILE_NAME = 'bun.lock';
-export const OVERRIDES_RELATIVE_PATH = join('licenses', 'npm-notice-overrides.json');
+// Slash literal on purpose (never join()): this label is embedded in the
+// generated npm inventory/notices files and must be byte-identical on every
+// platform. Node FS APIs accept slashes on Windows too.
+export const OVERRIDES_RELATIVE_PATH = 'licenses/npm-notice-overrides.json';
 export const MAX_NOTICE_FILE_BYTES = 1024 * 1024; // 1 MiB
 export const NOTICE_BASES = ['license', 'licence', 'copying', 'notice', 'ofl'];
 export const LICENSE_SUBDIRS = ['license', 'licenses'];
@@ -126,10 +128,12 @@ export function isLabelOnlyText(text) {
 /**
  * Derive the package identity embedded in a bun store path
  * `.../node_modules/.bun/<encoded-name>@<version>[+<peer-hash>]/...`.
+ * Accepts both `/` and `\` separators (bun reports OS-native absolute paths;
+ * on Windows they carry drive letters and backslashes, sometimes mixed).
  * Returns null when the path is not a bun store path.
  */
 export function parseBunPackagePath(absPath) {
-  const parts = String(absPath).split('/');
+  const parts = String(absPath).split(/[\\/]/);
   const i = parts.indexOf('.bun');
   if (i === -1 || i + 1 >= parts.length) return null;
   const dir = parts[i + 1];

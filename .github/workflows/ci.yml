@@ -119,3 +119,13 @@ jobs:
           Get-Command pwsh -ErrorAction Stop | Out-Null
           bun test --timeout 60000 scripts/install-powershell.test.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # PIN-148: the helper legal preparation is the exact producer the local
+      # server build runs (prepareLegalAssetsVitePlugin scope=helper); on
+      # Windows its bun store paths carry backslashes. Run it natively so a
+      # Windows path regression fails CI instead of the release job.
+      - name: Prepare the helper legal materials (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          bun scripts/prepare-legal-assets.mjs --scope helper --dist "$env:RUNNER_TEMP/pinar-legal-helper"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

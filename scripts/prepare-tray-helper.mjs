@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,14 +63,29 @@ function writeWindowsIcon(root, outDir) {
   return dest;
 }
 
-function run(bun, args, cwd) {
+/**
+ * Run a bun child from an argv array (never a shell) in `cwd` with its
+ * stdout/stderr attached live to this process (`stdio: "inherit"`), so a
+ * failing child (for example `build:local`) prints its OWN error lines into
+ * the CI log. (The previous execFile call buffered the child's output and
+ * silently ignored `stdio: "inherit"`, which hid vite's failure in the
+ * v0.11.0 Windows release run.) Resolves on exit code 0; rejects naming the
+ * exact exit code or signal otherwise. Exported for the wiring test; the
+ * production caller is compileHelper below.
+ */
+export function run(bun, args, cwd) {
   return new Promise((resolveP, rejectP) => {
-    execFile(bun, args, { cwd, stdio: "inherit" }, (error) => {
-      if (error) {
-        rejectP(new Error(`bun ${args.join(" ")} failed: ${error.message}`));
-      } else {
+    const child = spawn(bun, args, { cwd, stdio: "inherit" });
+    child.on("error", (error) => {
+      rejectP(new Error(`bun ${args.join(" ")} failed: ${error.message}`));
+    });
+    child.on("exit", (code, signal) => {
+      if (code === 0 && !signal) {
         resolveP();
+        return;
       }
+      const reason = signal ? `killed by signal ${signal}` : `exit code ${code}`;
+      rejectP(new Error(`bun ${args.join(" ")} failed: ${reason}`));
     });
   });
 }
