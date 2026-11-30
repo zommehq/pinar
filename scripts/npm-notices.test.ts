@@ -8,6 +8,7 @@ import {
   isConventionalNoticeFile,
   isLabelOnlyText,
   NpmNoticesError,
+  OVERRIDES_RELATIVE_PATH,
   parseBunPackagePath,
   readPackageFromDisk,
   sha256Text,
@@ -467,6 +468,101 @@ describe("parseBunPackagePath", () => {
     });
     expect(parseBunPackagePath("/x/node_modules/.bun/tslib@2.8.1/node_modules/tslib")).toEqual({ name: "tslib", version: "2.8.1" });
     expect(parseBunPackagePath("/x/packages/shared")).toBeNull();
+  });
+
+  test("derives identity from Windows store paths (drive letter, backslashes)", () => {
+    expect(parseBunPackagePath("C:\\a\\node_modules\\.bun\\tslib@2.8.1\\node_modules\\tslib")).toEqual({ name: "tslib", version: "2.8.1" });
+  });
+
+  test("derives scoped names from Windows store paths with peer-hash suffixes", () => {
+    expect(parseBunPackagePath("C:\\a\\node_modules\\.bun\\@ai-sdk+provider-utils@5.0.62+68a1e\\node_modules\\@ai-sdk\\provider-utils")).toEqual({
+      name: "@ai-sdk/provider-utils",
+      version: "5.0.62",
+    });
+  });
+
+  test("accepts mixed separators and UNC paths", () => {
+    expect(parseBunPackagePath("/x/node_modules\\.bun/tslib@2.8.1\\node_modules/tslib")).toEqual({ name: "tslib", version: "2.8.1" });
+    expect(parseBunPackagePath("\\\\server\\share\\node_modules\\.bun\\@scope+pkg@1.2.3+abc\\node_modules\\@scope\\pkg")).toEqual({
+      name: "@scope/pkg",
+      version: "1.2.3",
+    });
+  });
+
+  test("returns null for non-store paths, including Windows forms", () => {
+    expect(parseBunPackagePath("C:\\a\\node_modules\\tslib")).toBeNull();
+    expect(parseBunPackagePath("\\\\server\\share\\packages\\shared")).toBeNull();
+    // a `.bunx` segment is not the `.bun` store directory
+    expect(parseBunPackagePath("C:\\a\\node_modules\\.bunx\\tslib@2.8.1\\node_modules\\tslib")).toBeNull();
+  });
+});
+
+describe("buildNpmNotices with Windows-shaped store paths (PIN-148)", () => {
+  const WIN_STORE = "C:\\a\\node_modules\\.bun";
+  const WIN_TSLIB = `${WIN_STORE}\\tslib@2.8.1\\node_modules\\tslib`;
+  const WIN_SCOPED = `${WIN_STORE}\\@ai-sdk+provider-utils@5.0.62+68a1e\\node_modules\\@ai-sdk\\provider-utils`;
+
+  function windowsReadPackage(absPath: string) {
+    const pkg = absPath.includes("@ai-sdk")
+      ? { name: "@ai-sdk/provider-utils", version: "5.0.62", license: "MIT" }
+      : { name: "tslib", version: "2.8.1", license: "MIT" };
+    return Promise.resolve({
+      packageJson: pkg,
+      packageJsonSha256: sha256Text(JSON.stringify(pkg)),
+      files: [{ name: "LICENSE", bytes: Buffer.from(MIT_FULL) }],
+    });
+  }
+
+  test("resolves Windows backslash store paths without a not-a-store-path conflict", async () => {
+    const rows = {
+      MIT: [
+        { name: "tslib", versions: ["2.8.1"], paths: [WIN_TSLIB], license: "MIT" },
+        { name: "@ai-sdk/provider-utils", versions: ["5.0.62"], paths: [WIN_SCOPED], license: "MIT" },
+      ],
+    };
+    const result = await buildNpmNotices({
+      rows: rows as never,
+      workspaces: [],
+      readPackage: windowsReadPackage as never,
+      records: {},
+      lockfileSha256: LOCKFILE_SHA,
+      platform: PLATFORM,
+      recordsSha256: "b".repeat(64),
+    });
+    expect(result.packages.map((p) => `${p.name}@${p.version}`).sort()).toEqual(["@ai-sdk/provider-utils@5.0.62", "tslib@2.8.1"]);
+    for (const p of result.packages) expect(p.noticeSource).toBe("package-files");
+    // Generated-file path labels must stay slash-separated on every platform.
+    expect(result.inventory.inputs.records.name).toBe("licenses/npm-notice-overrides.json");
+    expect(result.markdown).toContain("- Generator: `scripts/npm-notices.mjs`");
+    expect(result.inventoryJson).not.toContain("\\\\");
+    expect(result.markdown).not.toContain("\\\\");
+  });
+
+  test("still refuses Windows paths that are not bun store paths", async () => {
+    for (const badPath of ["C:\\a\\node_modules\\tslib", `${WIN_STORE.replace("\\.bun", "\\.bunx")}\\tslib@2.8.1\\node_modules\\tslib`]) {
+      const rows = { MIT: [{ name: "tslib", versions: ["2.8.1"], paths: [badPath], license: "MIT" }] };
+      let err: NpmNoticesError | null = null;
+      try {
+        await buildNpmNotices({
+          rows: rows as never,
+          workspaces: [],
+          readPackage: windowsReadPackage as never,
+          records: null,
+          lockfileSha256: LOCKFILE_SHA,
+          platform: PLATFORM,
+        });
+      } catch (caught) {
+        err = caught as NpmNoticesError;
+      }
+      expect(err, `expected refusal for ${badPath}`).not.toBeNull();
+      expect(err!.code).toBe("conflict");
+      expect(err!.details.join("\n")).toContain("not a bun store path");
+      expect(err!.details.join("\n")).toContain(badPath);
+    }
+  });
+
+  test("the pinned records label is a platform-stable slash literal", () => {
+    expect(OVERRIDES_RELATIVE_PATH).toBe("licenses/npm-notice-overrides.json");
   });
 });
 

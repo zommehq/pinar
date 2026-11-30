@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { loadConfigFromFile } from "vite";
 import { DEST_DIR_BY_SCOPE, PLUGIN_NAME } from "./prepare-legal-assets.mjs";
+import { LEGACY_SOURCE, NATIVE_SCOPE_DIR, NPM_SCOPE_DIR, RELINKING_SOURCE } from "./software-legal.mjs";
 
 const root = join(import.meta.dir, "..");
 
@@ -63,5 +64,18 @@ describe("extension legal build contract (real Vite config)", () => {
     expect(manifest.scope).toBe("extension");
     expect(manifest.generator).toBe("pinar/software-legal");
     expect(manifest.files.map((f: any) => f.path).sort()).toEqual([...staged.keys()].filter((n) => n !== "legal-manifest.json").sort());
+    // PIN-148: every relative label inside a generated legal file must stay
+    // slash-separated, so the bytes are platform-independent.
+    expect(readFileSync(join(stagedDir, "legal-manifest.json"), "utf8")).not.toContain("\\");
   }, 180000);
+
+  test("the generated-file path labels are slash literals, never OS-joined paths (PIN-148)", () => {
+    expect(LEGACY_SOURCE).toBe("licenses/legacy-license.txt");
+    expect(RELINKING_SOURCE).toBe("licenses/RELINKING.md");
+    expect(NPM_SCOPE_DIR).toBe("dist/legal/npm");
+    expect(NATIVE_SCOPE_DIR).toBe("dist/legal/native");
+    for (const label of [LEGACY_SOURCE, RELINKING_SOURCE, NPM_SCOPE_DIR, NATIVE_SCOPE_DIR]) {
+      expect(label).not.toContain("\\");
+    }
+  });
 });

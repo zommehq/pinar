@@ -669,6 +669,20 @@ describe("pre-release native verification", () => {
     expect(ciText).not.toContain("edger:install");
   });
 
+  test("prepares the helper legal materials natively on the Windows runner (PIN-148)", () => {
+    const steps: any[] = jobs["windows-installer"].steps;
+    const fixtures = steps.findIndex((step: any) => step.run?.includes("scripts/install-powershell.test.ts"));
+    const legal = steps.findIndex((step: any) => step.run?.includes("prepare-legal-assets.mjs"));
+    expect(fixtures).toBeGreaterThanOrEqual(0);
+    expect(legal, "the helper legal preparation step must exist").toBeGreaterThan(fixtures);
+    const step = steps[legal];
+    expect(step.shell).toBe("pwsh");
+    expect(step.run).toContain('$ErrorActionPreference = "Stop"');
+    expect(step.run).toContain("bun scripts/prepare-legal-assets.mjs --scope helper");
+    expect(step.run).toContain('--dist "$env:RUNNER_TEMP/');
+    expect(step.run).toContain('if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }');
+  });
+
   test("the actual CI emitter produces the release supervisor byte-for-byte", async () => {
     const prepare = jobs.test.steps.find((item: any) => item.id === "helper-smoke");
     const dir = await mkdtemp(join(tmpdir(), "pinar-ci-smoke-source-"));

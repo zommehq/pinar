@@ -14,8 +14,6 @@
  *     fence never collides with the embedded content.
  */
 
-import { join } from 'node:path';
-
 /**
  * Deterministic JSON: sorted keys at every level, 2-space indent, stable
  * escaping (JSON.stringify output only). Never embeds absolute paths or
@@ -82,7 +80,9 @@ export function renderMarkdown(inventory, packages) {
   lines.push('');
   lines.push(SCOPE_NOTE);
   lines.push('');
-  lines.push(`- Generator: \`${join('scripts', 'npm-notices.mjs')}\` (\`${inventory.generator}\` v${inventory.generatorVersion})`);
+  // Slash literal on purpose (never join()): the rendered document must be
+  // byte-identical on every platform.
+  lines.push(`- Generator: \`scripts/npm-notices.mjs\` (\`${inventory.generator}\` v${inventory.generatorVersion})`);
   lines.push(`- Lockfile: \`${inventory.inputs.lockfile.name}\` sha256 \`${inventory.inputs.lockfile.sha256}\``);
   if (inventory.inputs.records !== null) {
     const r = inventory.inputs.records;

@@ -79,16 +79,20 @@ export const GENERATOR_NAME = 'pinar/software-legal';
 export const GENERATOR_VERSION = '1';
 
 export const EULA_SOURCE = 'EULA.md';
-export const LEGACY_SOURCE = join('licenses', 'legacy-license.txt');
+// Slash literals on purpose (never join()): these labels are embedded in the
+// generated legal-manifest.json / THIRD-PARTY-NOTICES.md and in refusal
+// messages, and must be byte-identical on every platform. FS reads use
+// join(distDir, ...) with the relative parts, which Node accepts on Windows.
+export const LEGACY_SOURCE = 'licenses/legacy-license.txt';
 // display/fingerprint labels for the produced scope dirs (relative to the repo root);
 // absolute paths are derived as join(distDir, 'legal', <scope>) where distDir is the dist dir itself.
-export const NPM_SCOPE_DIR = join('dist', 'legal', 'npm');
-export const NATIVE_SCOPE_DIR = join('dist', 'legal', 'native');
+export const NPM_SCOPE_DIR = 'dist/legal/npm';
+export const NATIVE_SCOPE_DIR = 'dist/legal/native';
 export const NPM_NOTICES_FILE = 'npm-notices.md';
 export const NPM_INVENTORY_FILE = 'npm-inventory.json';
 export const NATIVE_NOTICES_FILE = 'native-notices.md';
 export const NATIVE_INVENTORY_FILE = 'native-inventory.json';
-export const RELINKING_SOURCE = join('licenses', 'RELINKING.md');
+export const RELINKING_SOURCE = 'licenses/RELINKING.md';
 
 export const SCOPES = ['web', 'extension', 'helper'];
 
@@ -294,8 +298,8 @@ function readNativeMaterial(root, distDir) {
   void root;
   const nativeDir = join(distDir, 'legal', 'native');
   const missing = [];
-  if (!isRegularFile(join(nativeDir, NATIVE_NOTICES_FILE))) missing.push(join(NATIVE_SCOPE_DIR, NATIVE_NOTICES_FILE));
-  if (!isRegularFile(join(nativeDir, NATIVE_INVENTORY_FILE))) missing.push(join(NATIVE_SCOPE_DIR, NATIVE_INVENTORY_FILE));
+  if (!isRegularFile(join(nativeDir, NATIVE_NOTICES_FILE))) missing.push(`${NATIVE_SCOPE_DIR}/${NATIVE_NOTICES_FILE}`);
+  if (!isRegularFile(join(nativeDir, NATIVE_INVENTORY_FILE))) missing.push(`${NATIVE_SCOPE_DIR}/${NATIVE_INVENTORY_FILE}`);
   if (missing.length > 0) {
     throw new SoftwareLegalError('helper-missing-native', [
       'the helper scope requires the native notices output (producer: scripts/native-notices.mjs; not yet delivered):',
@@ -308,7 +312,7 @@ function readNativeMaterial(root, distDir) {
     parsed = JSON.parse(readFileSync(join(nativeDir, NATIVE_INVENTORY_FILE), 'utf8'));
   } catch (err) {
     throw new SoftwareLegalError('native-inventory-unresolved', [
-      `native inventory is unparseable: ${join(NATIVE_SCOPE_DIR, NATIVE_INVENTORY_FILE)}: ${err.message}`,
+      `native inventory is unparseable: ${NATIVE_SCOPE_DIR}/${NATIVE_INVENTORY_FILE}: ${err.message}`,
       '  the helper scope refuses to assemble on an unreadable native inventory.',
     ]);
   }
@@ -386,11 +390,11 @@ export function buildScopeFiles({
     `- Scope: \`${scope}\` — ${spec.note}`,
     ...npmSectionHeader(scope),
     '',
-    embedSection('npm production closure', join(NPM_SCOPE_DIR, NPM_NOTICES_FILE), npmNotices),
+    embedSection('npm production closure', `${NPM_SCOPE_DIR}/${NPM_NOTICES_FILE}`, npmNotices),
   ];
   if (spec.native) {
     noticesParts.push('');
-    noticesParts.push(embedSection('native runtime', join(NATIVE_SCOPE_DIR, NATIVE_NOTICES_FILE), nativeNotices));
+    noticesParts.push(embedSection('native runtime', `${NATIVE_SCOPE_DIR}/${NATIVE_NOTICES_FILE}`, nativeNotices));
   }
   const thirdParty = Buffer.from(`${noticesParts.join('\n')}\n`, 'utf8');
 
@@ -420,18 +424,18 @@ export function buildScopeFiles({
     runtime: { bun: runtime.bun, platform: runtime.platform },
     inputs: {
       [EULA_SOURCE]: { bytes: eula.byteLength, sha256: sha256Hex(eula) },
-      [join(NPM_SCOPE_DIR, NPM_INVENTORY_FILE)]: {
+      [`${NPM_SCOPE_DIR}/${NPM_INVENTORY_FILE}`]: {
         bytes: npmInventory.byteLength,
         sha256: sha256Hex(npmInventory),
         generator: npmInventoryParsed?.generator ?? null,
         lockfileSha256: npmInventoryParsed?.inputs?.lockfile?.sha256 ?? null,
         recordsSha256: npmInventoryParsed?.inputs?.records?.sha256 ?? null,
       },
-      [join(NPM_SCOPE_DIR, NPM_NOTICES_FILE)]: { bytes: npmNotices.byteLength, sha256: sha256Hex(npmNotices) },
+      [`${NPM_SCOPE_DIR}/${NPM_NOTICES_FILE}`]: { bytes: npmNotices.byteLength, sha256: sha256Hex(npmNotices) },
       [LEGACY_SOURCE]: { bytes: legacy.byteLength, sha256: sha256Hex(legacy) },
       ...(spec.native
         ? {
-            [join(NATIVE_SCOPE_DIR, NATIVE_NOTICES_FILE)]: {
+            [`${NATIVE_SCOPE_DIR}/${NATIVE_NOTICES_FILE}`]: {
               bytes: nativeNotices.byteLength,
               sha256: sha256Hex(nativeNotices),
             },
@@ -493,7 +497,7 @@ export async function assembleScope({ root, distDir, scope, runtime = { bun: Bun
   writeFileSync(join(scopeDir, 'legal-manifest.json'), built.manifestBuffer);
   return {
     scope,
-    dir: join('dist', 'legal', scope),
+    dir: `dist/legal/${scope}`,
     files: [...written, { name: 'legal-manifest.json', bytes: built.manifestBuffer.byteLength, sha256: sha256Hex(built.manifestBuffer) }],
     manifest: built.manifest,
     npmRegenerated: npm.regenerated,
