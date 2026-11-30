@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
+import { trackOwnedE2eHome } from "./tests/e2e/helpers/cleanup-e2e-home";
 
 const PORT = Number(process.env.PINAR_E2E_PORT ?? 17383);
 
@@ -11,10 +12,18 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65_535) {
 
 const externalBaseUrl = process.env.PINAR_E2E_BASE_URL;
 const baseURL = externalBaseUrl || `http://127.0.0.1:${PORT}`;
-const e2eHome = externalBaseUrl
-  ? undefined
-  : process.env.PINAR_E2E_HOME || mkdtempSync(join(tmpdir(), `pinar-e2e-${PORT}-`));
-if (e2eHome) {
+// A caller-provided PINAR_E2E_HOME belongs to the caller and is never deleted.
+// Only a home this config created is tracked for the helper teardown and for the
+// exit fallback, which covers --list and discovery-phase exits that never call
+// globalTeardown.
+delete process.env.PINAR_E2E_OWNED_HOME;
+let e2eHome: string | undefined;
+if (!externalBaseUrl) {
+  e2eHome = process.env.PINAR_E2E_HOME;
+  if (!e2eHome) {
+    e2eHome = mkdtempSync(join(tmpdir(), `pinar-e2e-${PORT}-`));
+    trackOwnedE2eHome(e2eHome);
+  }
   mkdirSync(e2eHome, { recursive: true });
   process.env.PINAR_E2E_HOME = e2eHome;
 }
@@ -23,6 +32,7 @@ export default defineConfig({
   expect: { timeout: 5_000 },
   forbidOnly: Boolean(process.env.CI),
   fullyParallel: false,
+  globalTeardown: "./tests/e2e/helpers/cleanup-e2e-home.ts",
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     { name: "webkit", use: { ...devices["Desktop Safari"] } },

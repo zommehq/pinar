@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
 	APP_IDENTIFIER,
 	PINAR_RELEASES_LATEST_URL,
@@ -18,6 +18,17 @@ import {
 	updateMenuItem,
 	versionMenuItem,
 } from "./update";
+
+// Suite-owned temp fixtures are removed by the runner's afterEach hook, on pass and on failure.
+const tempDirs: string[] = [];
+async function tempFixture(prefix: string) {
+	const dir = await mkdtemp(join(tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+afterEach(async () => {
+	await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
 
 const LOCAL = {
 	arch: "arm64",
@@ -79,7 +90,7 @@ async function serveReleaseLayout(files: Record<string, string | Uint8Array<Arra
 }
 
 async function makeTinyTarball() {
-	const root = await mkdtemp(join(tmpdir(), "pinar-update-"));
+	const root = await tempFixture("pinar-update-");
 	const app = join(root, "Pinar.app", "Contents");
 	await mkdir(app, { recursive: true });
 	await writeFile(join(app, "Info.plist"), "<plist><string>0.1.2</string></plist>\n");
@@ -218,7 +229,7 @@ describe("Public tray release update contract", () => {
 			expect(stale.version).toBe("0.1.2");
 			expect(stale.artifactUrl).toBe(`${baseUrl}/stable-macos-arm64-Pinar.app.tar.zst`);
 
-			const dest = join(await mkdtemp(join(tmpdir(), "pinar-dl-")), "update.tar.zst");
+			const dest = join(await tempFixture("pinar-dl-"), "update.tar.zst");
 			const size = await downloadUpdateArtifact(stale.artifactUrl, dest);
 			expect(size).toBe(bytes.byteLength);
 
@@ -290,7 +301,7 @@ describe("Local tray build contract (apps/tray/artifacts)", () => {
 	test.skipIf(!existsSync(REAL_TARBALL))(
 		"local build archive embeds the root package.json version and the public tray channel",
 		async () => {
-			const extract = await mkdtemp(join(tmpdir(), "pinar-ver-"));
+			const extract = await tempFixture("pinar-ver-");
 			const listed = Bun.spawn(["zstd", "-dc", REAL_TARBALL], { stdout: "pipe", stderr: "ignore" });
 			const tar = Bun.spawn(
 				["tar", "-x", "-C", extract, "Pinar.app/Contents/Resources/version.json"],

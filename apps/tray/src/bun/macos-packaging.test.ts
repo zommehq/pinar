@@ -1,4 +1,4 @@
-import { describe, test } from "bun:test";
+import { afterEach, describe, test } from "bun:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -8,6 +8,18 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { zstdCompressSync } from "node:zlib";
+
+// Suite-owned temp fixtures are removed by the runner's afterEach hook, on pass and
+// on failure, including a throw between mkdtemp and the try/finally of a test body.
+const tempDirs: string[] = [];
+async function tempFixture(prefix: string) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
 
 const hook = resolve(import.meta.dir, "../../scripts/post-build.mjs");
 const hookEnv = (build: string, extra: Record<string, string> = {}) => ({
@@ -54,7 +66,7 @@ function verify(bundle: string) {
 describe.skipIf(process.platform !== "darwin")("real macOS packaging hook", () => {
   for (const [runtime, channel] of [["node", "stable"], [process.execPath, "stable"], ["node", "canary"]]) {
     test(`postBuild -> postWrap -> postPackage preserves signed payload (${runtime}, ${channel})`, async () => {
-      const root = await mkdtemp(join(tmpdir(), "pinar-hook-pipeline-"));
+      const root = await tempFixture("pinar-hook-pipeline-");
       try {
         const build = join(root, "build");
         const name = channel === "stable" ? "Pinar.app" : "Pinar-canary.app";
@@ -105,7 +117,7 @@ describe.skipIf(process.platform !== "darwin")("real macOS packaging hook", () =
   }
 
   test("postPackage never rewrites an already true plist", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pinar-hook-idempotent-"));
+    const root = await tempFixture("pinar-hook-idempotent-");
     try {
       const bundle = join(root, "Pinar.app");
       await app(bundle, "<key>LSUIElement</key><true/>");
@@ -121,7 +133,7 @@ describe.skipIf(process.platform !== "darwin")("real macOS packaging hook", () =
   });
 
   test("invalid postWrap never replaces the input bundle", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pinar-hook-invalid-"));
+    const root = await tempFixture("pinar-hook-invalid-");
     try {
       for (const kind of ["missing", "expanded", "metadata", "archive", "channel"]) {
         const build = join(root, kind);
@@ -144,7 +156,7 @@ describe.skipIf(process.platform !== "darwin")("real macOS packaging hook", () =
   });
 
   test("dev skips expansion and Windows keeps its existing setup-copy branch", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pinar-hook-platform-"));
+    const root = await tempFixture("pinar-hook-platform-");
     try {
       const bundle = join(root, "Pinar.app");
       await wrap(bundle, Buffer.from("invalid zstd"));
@@ -230,7 +242,7 @@ describe.skipIf(process.platform !== "darwin")("sparse input through the real pa
     test(`refuses sparse before replacing the wrapper (${runtime})`, async () => {
       const cases: Array<[string, number]> = [["gnu", 16], ["gnu", 513], ["pax00", 16], ["pax01", 16], ["pax10", 16], ["global", 16], ["schily", 16], ["sun", 16]];
       for (const [kind, megabytes] of cases) {
-        const root = await mkdtemp(join(tmpdir(), "pinar-hook-sparse-"));
+        const root = await tempFixture("pinar-hook-sparse-");
         try {
           const bundle = join(root, "Pinar.app");
           const bytes = sparseFixture(kind, megabytes * 1024 * 1024);

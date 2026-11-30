@@ -1,7 +1,7 @@
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type BrowserContext, expect, test, type Worker } from "@playwright/test";
+import { type BrowserContext, expect, test as base, type Worker } from "@playwright/test";
 import { resetCloudLocalAuthRateLimits, resetCloudLocalProEmailChallenge, signInCloudPro } from "../helpers/cloud-signin";
 import { pressCopyShortcut } from "../helpers/extension-shortcut";
 import { launchExtensionContext } from "../helpers/extension-context";
@@ -13,8 +13,19 @@ const ONE_PIXEL_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQ
 // runtime trusts as EXTENSION_ORIGIN (chrome-extension://bobfbkbogoiemdcjchoakflgepmekdeh).
 const DEV_EXTENSION_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmkNabf6ZtL0IPuCEEFlnf8YxL9j92z9eIbPksunV62jHw001fI3JLiou3NVyfV8qyT5Qp7suOkKwImuqvzWwRlHQCObEhtCMhnq7TAYvPT5k9WiB6pUs8t1RJzuwS3vLicklGxGPHPyWnNHbPmh/Ovn2iZWIhp55eQxujsGUzZ9P66WIDYR8459GBa0o3x4AQ2l2hlP0ANsyeJjg/f+3T038ulOfQr0TMvgsmLN/Ca+OByAKKR9f5wWIl2y7EdJMCBfZ8hWLlmy/vaM4tF6n9U+E/W4h9nwzQfgd/VuAZnSBS01KORSrv6JEbdKoo9LRR0mdvramaVNDhUzQDLOLpwIDAQAB";
 
-function stageExtension(): string {
-  const staged = join(mkdtempSync(join(tmpdir(), "pinar-free-ext-")), "extension");
+const test = base.extend<{ extensionHome: string }>({
+  extensionHome: async ({}, use) => {
+    const home = mkdtempSync(join(tmpdir(), "pinar-free-e2e-"));
+    try {
+      await use(home);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+});
+
+function stageExtension(home: string): string {
+  const staged = join(home, "extension");
   cpSync(EXTENSION_DIR, staged, { recursive: true });
   const manifestPath = join(staged, "manifest.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
@@ -70,10 +81,10 @@ async function cloudHistory(deviceToken: string): Promise<HistorySession[]> {
 // Mutation captured: breaking any leg of the signed-in journey (storage
 // destination, email sign-in, capture upload, web listing) leaves this closed
 // loop unfinished.
-test("the real extension signs in with the email account, captures to the cloud, and the web app lists the capture", async ({ browser }) => {
+test("the real extension signs in with the email account, captures to the cloud, and the web app lists the capture", async ({ browser, extensionHome }) => {
   test.setTimeout(180_000);
-  const stagedExtension = stageExtension();
-  const context = await launchExtensionContext(mkdtempSync(join(tmpdir(), "pinar-free-e2e-")), {
+  const stagedExtension = stageExtension(extensionHome);
+  const context = await launchExtensionContext(join(extensionHome, "profile"), {
     args: [
       `--disable-extensions-except=${stagedExtension}`,
       `--load-extension=${stagedExtension}`,

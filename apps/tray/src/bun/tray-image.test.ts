@@ -1,8 +1,19 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { trayImageOptions, windowsAppIconPath, windowsTrayIconPath } from "./tray-image";
+
+// Suite-owned temp fixtures are removed by the runner's afterEach hook, on pass and on failure.
+const tempDirs: string[] = [];
+function tempFixture(prefix: string) {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("tray image", () => {
 	test("macOS uses the template PDF", () => {
@@ -16,7 +27,7 @@ describe("tray image", () => {
 	});
 
 	test("Windows prefers the dedicated tray glyph over the app icon", () => {
-		const root = mkdtempSync(join(tmpdir(), "pinar-tray-glyph-"));
+		const root = tempFixture("pinar-tray-glyph-");
 		mkdirSync(join(root, "Resources", "app", "views", "assets"), { recursive: true });
 		writeFileSync(join(root, "Resources", "app.ico"), "ico");
 		const glyph = join(root, "Resources", "app", "views", "assets", "tray-win.ico");
@@ -38,7 +49,7 @@ describe("tray image", () => {
 	});
 
 	test("Windows falls back to the packaged app.ico when the glyph is missing", () => {
-		const root = mkdtempSync(join(tmpdir(), "pinar-tray-ico-"));
+		const root = tempFixture("pinar-tray-ico-");
 		mkdirSync(join(root, "Resources"), { recursive: true });
 		const ico = join(root, "Resources", "app.ico");
 		writeFileSync(ico, "ico");

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import {
   createAiCredentialVault,
   readAiKeyFor,
@@ -12,6 +12,17 @@ import {
   VAULT_COMMAND_SPAWN_OPTIONS,
   writeAiSettings,
 } from "./ai-settings.mjs";
+
+// Suite-owned temp fixtures are removed by the runner's after hook, on pass and on failure.
+const tempDirs = [];
+function tempFixture(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 // The darwin vault over a simulated `security` keychain that keeps one value.
 function fakeKeychain({ failDelete = false, value = null } = {}) {
@@ -47,7 +58,7 @@ describe("local AI settings", () => {
   });
 
   test("reads the stored metadata without asking the vault", async () => {
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-meta-"));
+    const root = tempFixture("pinar-ai-meta-");
     const stored = {
       endpoint: "https://api.example.test/v1",
       mode: "byok",
@@ -62,7 +73,7 @@ describe("local AI settings", () => {
 
   test("stores endpoint and model on disk but keeps the API key in the OS vault", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     const { state, vault } = fakeKeychain();
 
     // Act
@@ -92,7 +103,7 @@ describe("local AI settings", () => {
   });
 
   test("local mode works without a key and clearing BYOK removes the vault entry", async () => {
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     const calls = [];
     let stored = "sk-old";
     const vault = createAiCredentialVault({
@@ -116,7 +127,7 @@ describe("local AI settings", () => {
   });
 
   test("reads an empty transcriptionModel from an ai.json written before the field existed", async () => {
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     writeFileSync(join(root, "ai.json"), JSON.stringify({
       endpoint: "http://localhost:11434/v1",
       mode: "local",
@@ -133,7 +144,7 @@ describe("local AI settings", () => {
   });
 
   test("stores a trimmed transcriptionModel capped at 200 characters", async () => {
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     const vault = createAiCredentialVault({ platform: "darwin", run: async () => ({ stdout: "" }) });
     const long = "m".repeat(205);
     const saved = await writeAiSettings({
@@ -195,7 +206,7 @@ describe("local AI settings", () => {
 
   test("keeps the old key bound to its endpoint when the vault cannot delete it", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     const { vault } = fakeKeychain({
       failDelete: true,
       value: JSON.stringify({ endpoint: "https://api.example.test/v1", key: "sk-old" }),
@@ -215,7 +226,7 @@ describe("local AI settings", () => {
 
   test("keeps a legacy plain-string key bound to its endpoint when the vault cannot delete it", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     const { vault } = fakeKeychain({ failDelete: true, value: "sk-old" });
     legacySettings(root);
 
@@ -229,7 +240,7 @@ describe("local AI settings", () => {
 
   test("saves local mode when the Secret Service daemon is unreachable", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     legacySettings(root);
     const vault = createAiCredentialVault({
       platform: "linux",
@@ -246,7 +257,7 @@ describe("local AI settings", () => {
 
   test("never reads a key record bound to another destination", async () => {
     // Arrange: ai.json names B, the vault record belongs to C.
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     writeFileSync(join(root, "ai.json"), JSON.stringify({
       endpoint: "https://b.example.test/v1", keyEndpoint: "https://b.example.test/v1", mode: "byok", model: "model-a",
     }));
@@ -264,7 +275,7 @@ describe("local AI settings", () => {
   for (const value of ['{"key":"sk-x"}', '{"endpoint":"https://api.example.test/v1"}', "[]"]) {
     test(`never trusts a malformed key record ${value}`, async () => {
       // Arrange
-      const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+      const root = tempFixture("pinar-ai-");
       legacySettings(root);
       const { vault } = fakeKeychain({ value });
 
@@ -275,7 +286,7 @@ describe("local AI settings", () => {
 
   test("stores the key and its canonical destination as one record", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     const { state, vault } = fakeKeychain();
 
     // Act
@@ -306,7 +317,7 @@ describe("local AI settings", () => {
 
     // Act
     for (const platform of ["darwin", "linux", "win32"]) {
-      const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+      const root = tempFixture("pinar-ai-");
       await writeAiSettings({ apiKey: "sk-a", endpoint: "https://api.example.test/v1/", mode: "byok", model: "model-a" }, root, capture(platform));
     }
 
@@ -317,7 +328,7 @@ describe("local AI settings", () => {
   for (const [mode, expected] of [["byok", "sk-old"], ["local", null], ["disabled", null]]) {
     test(`binds a plain-string key to a legacy ${mode} ai.json`, async () => {
       // Arrange
-      const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+      const root = tempFixture("pinar-ai-");
       legacySettings(root, mode);
       const { vault } = fakeKeychain({ value: "sk-old" });
 
@@ -328,7 +339,7 @@ describe("local AI settings", () => {
 
   test("rewrites a legacy plain-string key as a record when only a trailing slash changes the endpoint", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     legacySettings(root);
     const { state, vault } = fakeKeychain({ value: "sk-old" });
 
@@ -343,7 +354,7 @@ describe("local AI settings", () => {
 
   test("stores and reads the canonical destination", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "pinar-ai-"));
+    const root = tempFixture("pinar-ai-");
     writeFileSync(join(root, "ai.json"), JSON.stringify({ endpoint: " https://api.example.test/tenant//v1/?x=1 ", mode: "local", model: "m" }));
     const { vault } = fakeKeychain();
 

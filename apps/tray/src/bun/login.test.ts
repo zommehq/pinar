@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
 	isPinarWindowsExe,
 	loginExePath,
@@ -12,6 +12,17 @@ import {
 	windowsRunDeleteArgs,
 	WINDOWS_RUN_VALUE,
 } from "./login";
+
+// Suite-owned temp fixtures are removed by the runner's afterEach hook, on pass and on failure.
+const tempDirs: string[] = [];
+function tempFixture(prefix: string) {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("default login configuration", () => {
 	test("configures login on first run", () => {
@@ -67,7 +78,7 @@ describe("default login configuration", () => {
 
 describe("running Windows launcher", () => {
 	test("runningWindowsLauncher finds launcher.exe next to bun.exe", () => {
-		const bin = join(mkdtempSync(join(tmpdir(), "pinar-setup-launcher-")), "bin");
+		const bin = join(tempFixture("pinar-setup-launcher-"), "bin");
 		mkdirSync(bin);
 		writeFileSync(join(bin, "launcher.exe"), "");
 		writeFileSync(join(bin, "bun.exe"), "");
@@ -75,21 +86,21 @@ describe("running Windows launcher", () => {
 	});
 
 	test("runningWindowsLauncher is null without bun.exe", () => {
-		const bin = join(mkdtempSync(join(tmpdir(), "pinar-setup-launcher-")), "bin");
+		const bin = join(tempFixture("pinar-setup-launcher-"), "bin");
 		mkdirSync(bin);
 		writeFileSync(join(bin, "launcher.exe"), "");
 		expect(runningWindowsLauncher(join(bin, "launcher.exe"))).toBeNull();
 	});
 
 	test("runningWindowsLauncher is null without launcher.exe", () => {
-		const bin = join(mkdtempSync(join(tmpdir(), "pinar-setup-launcher-")), "bin");
+		const bin = join(tempFixture("pinar-setup-launcher-"), "bin");
 		mkdirSync(bin);
 		writeFileSync(join(bin, "bun.exe"), "");
 		expect(runningWindowsLauncher(join(bin, "bun.exe"))).toBeNull();
 	});
 
 	test("loginExePath prefers the running Setup launcher over an installed app", () => {
-		const root = mkdtempSync(join(tmpdir(), "pinar-setup-login-"));
+		const root = tempFixture("pinar-setup-login-");
 		const bin = join(root, "app", "bin");
 		mkdirSync(bin, { recursive: true });
 		writeFileSync(join(bin, "launcher.exe"), "");

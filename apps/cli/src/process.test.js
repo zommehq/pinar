@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import {
   clearServerPid,
   findListeningPid,
@@ -15,9 +15,20 @@ import {
   writeServerPid,
 } from "./process.mjs";
 
+// Suite-owned temp fixtures are removed by the runner's after hook, on pass and on failure.
+const tempDirs = [];
+async function tempFixture(prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+after(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
 describe("process", () => {
   test("pid file round-trips under PINAR_HOME", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pinar-pid-"));
+    const root = await tempFixture("pinar-pid-");
     assert.equal(pidPath(root), join(root, "server.pid"));
     assert.equal(await readServerPid(root), null);
     await writeServerPid(4242, root);
