@@ -22,6 +22,18 @@ const locale = {
     whatChanged: "Qué cambió",
   },
   releases: {
+    "v0.11.1": {
+      changes: {
+        "desktop-release-windows": {
+          description:
+            "Actualiza en macOS, Windows o Linux para tener los cambios de la v0.11.0 en el escritorio; esta versión corrige la compilación del instalador de Windows que impidió la publicación del lanzamiento de escritorio de la v0.11.0.",
+          title: "Apps de escritorio para macOS, Windows y Linux",
+        },
+      },
+      summary:
+        "Las apps para macOS, Windows y Linux ya están publicadas con todo lo anunciado en la v0.11.0; esta versión corrige la compilación del instalador de Windows que impidió la publicación del lanzamiento de escritorio de la v0.11.0.",
+      title: "Los cambios de la v0.11.0, ahora en tu escritorio",
+    },
     "v0.11.0": {
       changes: {
         "public-source-licensing": {

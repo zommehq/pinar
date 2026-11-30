@@ -21,6 +21,18 @@ const locale = {
     whatChanged: "更新内容",
   },
   releases: {
+    "v0.11.1": {
+      changes: {
+        "desktop-release-windows": {
+          description:
+            "在 macOS、Windows 或 Linux 上更新，即可在桌面使用 v0.11.0 的全部变化；此版本修复了导致 v0.11.0 桌面版无法发布的 Windows 安装程序构建失败。",
+          title: "适用于 macOS、Windows 和 Linux 的桌面应用",
+        },
+      },
+      summary:
+        "macOS、Windows 和 Linux 应用现已发布，带来 v0.11.0 中宣布的全部内容；此版本修复了导致 v0.11.0 桌面版无法发布的 Windows 安装程序构建失败。",
+      title: "v0.11.0 的变化，现在来到你的桌面",
+    },
     "v0.11.0": {
       changes: {
         "public-source-licensing": {

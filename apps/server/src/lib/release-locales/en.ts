@@ -21,6 +21,18 @@ const locale = {
     whatChanged: "What changed",
   },
   releases: {
+    "v0.11.1": {
+      changes: {
+        "desktop-release-windows": {
+          description:
+            "Update on macOS, Windows, or Linux to get the v0.11.0 changes on desktop; this version fixes the Windows installer build that blocked the v0.11.0 desktop release.",
+          title: "Desktop apps for macOS, Windows, and Linux",
+        },
+      },
+      summary:
+        "The desktop apps for macOS, Windows, and Linux are now published with everything announced in v0.11.0; this version fixes the Windows installer build that kept that desktop release from being published.",
+      title: "The v0.11.0 changes, now on your desktop",
+    },
     "v0.11.0": {
       changes: {
         "public-source-licensing": {

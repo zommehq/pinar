@@ -21,6 +21,19 @@ const locale = {
     whatChanged: "変更内容",
   },
   releases: {
+    "v0.11.1": {
+      changes: {
+        "desktop-release-windows": {
+          description:
+            "macOS、Windows、Linuxでアップデートすると、v0.11.0のデスクトップ版の公開を妨げたWindowsインストーラーのビルド失敗が修正されたため、v0.11.0の変更内容をデスクトップで利用できます。",
+          title: "macOS・Windows・Linuxのデスクトップアプリ",
+        },
+      },
+      summary:
+        "macOS・Windows・Linuxのアプリが、v0.11.0のデスクトップ版の公開を妨げたWindowsインストーラーのビルド失敗の修正に伴い、v0.11.0で発表されたすべての変更を備えて公開されました。",
+      title:
+        "v0.11.0の変更内容を、デスクトップアプリにも",
+    },
     "v0.11.0": {
       changes: {
         "public-source-licensing": {

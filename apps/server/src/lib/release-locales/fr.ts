@@ -23,6 +23,18 @@ const locale = {
     whatChanged: "Ce qui a changé",
   },
   releases: {
+    "v0.11.1": {
+      changes: {
+        "desktop-release-windows": {
+          description:
+            "Mettez à jour l’application sur macOS, Windows ou Linux pour profiter des changements de la v0.11.0 sur ordinateur ; cette version corrige la compilation de l’installeur Windows qui a empêché la publication de la version bureau de la v0.11.0.",
+          title: "Applications de bureau pour macOS, Windows et Linux",
+        },
+      },
+      summary:
+        "Les applications pour macOS, Windows et Linux sont maintenant publiées avec tout ce qui a été annoncé dans la v0.11.0 ; cette version corrige la compilation de l’installeur Windows qui a empêché la publication de la version bureau de la v0.11.0.",
+      title: "Les changements de la v0.11.0, maintenant sur votre bureau",
+    },
     "v0.11.0": {
       changes: {
         "public-source-licensing": {
