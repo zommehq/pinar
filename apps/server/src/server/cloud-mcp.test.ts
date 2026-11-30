@@ -3965,10 +3965,13 @@ describe("Cloud MCP code mode surface", () => {
       const failed = await client.executeError('return await pinar.renameBatch({ batchId: "missing", label: "Ignored" });');
       const keys = Object.keys(failed).sort();
       assert.deepEqual(keys, ["code", "hostCalls", "message", "status", "writes"]);
+      // Extract the documented JSON object from the served code-mode instructions (codeClient's
+      // handshake asserts the served text equals CODE_MODE_SERVER_INSTRUCTIONS) and require
+      // exactly the keys the real failure payload carries.
       assert.match(CODE_MODE_SERVER_INSTRUCTIONS, /isError/);
-      for (const key of keys) {
-        assert.ok(CODE_MODE_SERVER_INSTRUCTIONS.includes(key), `instructions must name ${key}`);
-      }
+      const documented = CODE_MODE_SERVER_INSTRUCTIONS.match(/A failed pinar\.execute script returns a tool result with isError whose text is JSON \{([^}]*)\}/);
+      assert.ok(documented, "the served instructions document the script-failure JSON object");
+      assert.deepEqual(documented[1].split(",").sort(), keys);
       assert.doesNotMatch(CODE_MODE_SERVER_INSTRUCTIONS, /reports script errors in its result/);
     } finally { db.close(); }
   });

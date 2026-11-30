@@ -469,11 +469,24 @@ describe("local MCP endpoint", () => {
     assert.equal(payload.status, "error");
     const keys = Object.keys(payload).sort();
     assert.deepEqual(keys, ["code", "hostCalls", "message", "status", "writes"]);
-    assert.match(LOCAL_MCP_INSTRUCTIONS, /isError/);
-    for (const key of keys) {
-      assert.ok(LOCAL_MCP_INSTRUCTIONS.includes(key), `instructions must name ${key}`);
-    }
-    assert.ok(!LOCAL_MCP_INSTRUCTIONS.includes("reports script errors in its result"));
+    // The comparison runs on the instructions the surface really serves: extract the documented
+    // JSON object from the code-mode handshake and require exactly the keys the real failure
+    // payload carries, so dropping a key from either side fails.
+    const handshake = await request("/api/mcp", {
+      body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "initialize", params: INITIALIZE_PARAMS }),
+      headers: { accept: MCP_ACCEPT, "content-type": "application/json" },
+      method: "POST",
+    });
+    assert.equal(handshake.status, 200);
+    const initialized = (await handshake.json()) as Record<string, unknown>;
+    assert.ok(isRecord(initialized.result), "the handshake carries a result");
+    assert.equal(typeof initialized.result.instructions, "string", "the handshake carries instructions");
+    const instructions = initialized.result.instructions as string;
+    assert.match(instructions, /isError/);
+    const documented = instructions.match(/A failed script returns a tool result with isError whose text is JSON \{([^}]*)\}/);
+    assert.ok(documented, "the served instructions document the script-failure JSON object");
+    assert.deepEqual(documented[1].split(",").sort(), keys);
+    assert.ok(!instructions.includes("reports script errors in its result"));
 
     // Classic mode (no code mode) keeps its pre-code-mode instructions byte-identical.
     process.env.PINAR_MCP_CODE_MODE = "off";

@@ -106,7 +106,8 @@ export const LOCAL_MCP_INSTRUCTIONS = LOCAL_CLASSIC_MCP_INSTRUCTIONS
   + " Use pinar.search to discover available APIs and pinar.execute to run JavaScript reads and writes through pinar.<api>(args)."
   + ` Up to ${CODE_MODE_MAX_WRITES} write attempts per run. Writes take effect immediately and are not transactional.`
   + " The result field writes counts write calls that completed successfully by the time the result is returned."
-  + " A failed script returns a tool result with isError whose text is JSON {status,code,message,hostCalls,writes}: code names the failure (write_limit when the write budget is exceeded) and writes counts the writes completed before the failure.";
+  + " A failed script returns a tool result with isError whose text is JSON {status,code,message,hostCalls,writes}: code names the failure (write_limit when the write budget is exceeded) and writes counts the writes completed before the failure."
+  + " A run that exceeds the protocol deadline returns isError with JSON {code,key} where code is TIMEOUT, without these counters, and writes already in flight may still complete.";
 
 function textArg(args: Record<string, unknown>, name: string): string {
   const value = args[name];
