@@ -1,17 +1,29 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "cli.mjs");
 const version = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8")).version;
 
+// Suite-owned temp fixtures are removed by the runner's after hook, on pass and on failure.
+const tempDirs = [];
+function tempFixture(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+after(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
 function runCli(args) {
-  const home = mkdtempSync(join(tmpdir(), "pinar-cli-"));
+  const home = tempFixture("pinar-cli-");
   return spawnSync(process.execPath, [cli, ...args], {
     timeout: 15000,
     encoding: "utf8",
@@ -87,7 +99,7 @@ describe("cli", () => {
   test("serve reaches the post-env pid-write step when the server bundle is absent", () => {
     const bundle = join(here, "..", "..", "server", ".output", "server", "index.mjs");
     if (existsSync(bundle)) return; // a built server is present; serve would start a long-lived process
-    const home = mkdtempSync(join(tmpdir(), "pinar-cli-serve-"));
+    const home = tempFixture("pinar-cli-serve-");
     const result = spawnSync(process.execPath, [cli, "serve"], {
       timeout: 15000,
       encoding: "utf8",

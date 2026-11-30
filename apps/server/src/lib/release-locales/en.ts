@@ -21,6 +21,23 @@ const locale = {
     whatChanged: "What changed",
   },
   releases: {
+    "v0.11.2": {
+      changes: {
+        "release-integration-checks": {
+          description:
+            "The integration pull request runs the release tests once before changes reach the main branch.",
+          title: "Release checks before merge",
+        },
+        "test-directory-cleanup": {
+          description:
+            "Installation and browser tests remove the temporary directories they create and preserve diagnostic files when a test fails.",
+          title: "Cleanup after automated tests",
+        },
+      },
+      summary:
+        "This update improves the release checks and how automated tests clean up temporary files.",
+      title: "Maintenance update",
+    },
     "v0.11.1": {
       changes: {
         "desktop-release-windows": {

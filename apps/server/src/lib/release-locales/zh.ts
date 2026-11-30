@@ -21,6 +21,23 @@ const locale = {
     whatChanged: "更新内容",
   },
   releases: {
+    "v0.11.2": {
+      changes: {
+        "release-integration-checks": {
+          description:
+            "版本测试在集成拉取请求中运行一次，然后将变更合并到主分支。",
+          title: "在合并前验证版本",
+        },
+        "test-directory-cleanup": {
+          description:
+            "安装和浏览器测试会删除自己创建的临时目录，并在测试失败时保留诊断文件。",
+          title: "自动化测试结束后清理",
+        },
+      },
+      summary:
+        "此更新改进了版本发布前的验证流程，以及自动化测试对临时文件的清理。",
+      title: "维护更新",
+    },
     "v0.11.1": {
       changes: {
         "desktop-release-windows": {

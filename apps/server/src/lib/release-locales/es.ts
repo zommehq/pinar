@@ -22,6 +22,23 @@ const locale = {
     whatChanged: "Qué cambió",
   },
   releases: {
+    "v0.11.2": {
+      changes: {
+        "release-integration-checks": {
+          description:
+            "Las pruebas de la versión se ejecutan una vez en la solicitud de integración, antes de que los cambios lleguen a la rama principal.",
+          title: "Comprobaciones antes de integrar la versión",
+        },
+        "test-directory-cleanup": {
+          description:
+            "Las pruebas de instalación y de navegador eliminan los directorios temporales que crean y conservan los archivos de diagnóstico cuando falla una prueba.",
+          title: "Limpieza tras las pruebas automatizadas",
+        },
+      },
+      summary:
+        "Esta actualización mejora las comprobaciones de las versiones y la limpieza de archivos temporales de las pruebas automatizadas.",
+      title: "Actualización de mantenimiento",
+    },
     "v0.11.1": {
       changes: {
         "desktop-release-windows": {

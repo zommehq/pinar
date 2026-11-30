@@ -23,6 +23,23 @@ const locale = {
     whatChanged: "Was sich geändert hat",
   },
   releases: {
+    "v0.11.2": {
+      changes: {
+        "release-integration-checks": {
+          description:
+            "Die Tests für eine Version laufen einmal im Integrations-Pull-Request, bevor die Änderungen den Hauptbranch erreichen.",
+          title: "Versionsprüfungen vor dem Merge",
+        },
+        "test-directory-cleanup": {
+          description:
+            "Installations- und Browsertests entfernen die temporären Verzeichnisse, die sie selbst erstellen. Schlägt ein Test fehl, bleiben die Diagnosedateien erhalten.",
+          title: "Aufräumen nach automatisierten Tests",
+        },
+      },
+      summary:
+        "Dieses Update verbessert die Prüfungen vor der Freigabe und das Aufräumen temporärer Dateien nach automatisierten Tests.",
+      title: "Wartungsupdate",
+    },
     "v0.11.1": {
       changes: {
         "desktop-release-windows": {

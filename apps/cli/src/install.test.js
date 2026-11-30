@@ -1,18 +1,29 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ensureUserPath, installApp, installPlatformHooks, launcherPath, removeLegacyDarwinBin, RUNTIME_SCRIPTS } from "./install.mjs";
 
 const source = fileURLToPath(new URL("../../../", import.meta.url));
 
+// Suite-owned temp fixtures are removed by the runner's after hook, on pass and on failure.
+const tempDirs = [];
+async function tempFixture(prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+after(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
 describe("install", () => {
   test("installApp copies the launcher and leaves shots alone", async () => {
-    const dest = await mkdtemp(join(tmpdir(), "pinar-app-"));
+    const dest = await tempFixture("pinar-app-");
     await mkdir(join(dest, "shots"), { recursive: true });
     await writeFile(join(dest, "shots", "keep.png"), "png");
     await writeFile(join(dest, "history.db"), "history");
@@ -35,7 +46,7 @@ describe("install", () => {
   });
 
   test("installApp replaces managed dirs and drops leftover top-level files", async () => {
-    const dest = await mkdtemp(join(tmpdir(), "pinar-prune-"));
+    const dest = await tempFixture("pinar-prune-");
     await mkdir(join(dest, "shots"), { recursive: true });
     await mkdir(join(dest, "src"), { recursive: true });
     await mkdir(join(dest, "legacy"), { recursive: true });
@@ -55,7 +66,7 @@ describe("install", () => {
   });
 
   test("installApp renames leftover screenshots/ to shots/", async () => {
-    const dest = await mkdtemp(join(tmpdir(), "pinar-shots-"));
+    const dest = await tempFixture("pinar-shots-");
     await mkdir(join(dest, "screenshots"), { recursive: true });
     await writeFile(join(dest, "screenshots", "keep.png"), "png");
     await installApp({ source, dest, log: () => {} });
@@ -64,7 +75,7 @@ describe("install", () => {
   });
 
   test("ensureUserPath writes a single profile line", async () => {
-    const home = await mkdtemp(join(tmpdir(), "pinar-path-"));
+    const home = await tempFixture("pinar-path-");
     await writeFile(join(home, ".zshrc"), "export EDITOR=vim\n");
     const dest = join(home, ".pinar");
     const first = await ensureUserPath({
@@ -86,7 +97,7 @@ describe("install", () => {
   });
 
   test("removeLegacyDarwinBin deletes leftover ~/.pinar/bin", async () => {
-    const dest = await mkdtemp(join(tmpdir(), "pinar-legacy-bin-"));
+    const dest = await tempFixture("pinar-legacy-bin-");
     await mkdir(join(dest, "bin"), { recursive: true });
     await writeFile(join(dest, "bin", "pinar"), "old\n");
     await writeFile(join(dest, "history.db"), "keep\n");
@@ -98,7 +109,7 @@ describe("install", () => {
   });
 
   test("installPlatformHooks refreshes the Darwin launch guard", async () => {
-    const dest = await mkdtemp(join(tmpdir(), "pinar-hooks-"));
+    const dest = await tempFixture("pinar-hooks-");
     await installPlatformHooks(source, dest, "darwin");
 
     assert.equal(existsSync(join(dest, "hooks", "ensure.sh")), false);
@@ -108,7 +119,7 @@ describe("install", () => {
   });
 
   test("installed runtime CLI answers --version without a native binary", async () => {
-    const fixture = await mkdtemp(join(tmpdir(), "pinar-runtime-"));
+    const fixture = await tempFixture("pinar-runtime-");
     const sourceDir = join(fixture, "source");
     const dest = join(fixture, "installed");
     // synthetic source fixture (same no-native-binary path the reviewer probe uses):

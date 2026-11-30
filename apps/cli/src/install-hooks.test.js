@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   bundledHelperDir,
@@ -26,6 +26,22 @@ import {
 } from "./install-hooks.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
+
+// Suite-owned temp fixtures are removed by the runner's after hook, on pass and on failure.
+const tempDirs = [];
+function tempFixtureSync(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+async function tempFixture(prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+after(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
 
 describe("install-hooks", () => {
   test("grokEnsureCommand uses node ensure.mjs on Windows", () => {
@@ -55,7 +71,7 @@ describe("install-hooks", () => {
       /printf/,
     );
     assert.equal(hookExtensionPath(root), join(root, "hooks", "pinar.js"));
-    const helperDir = mkdtempSync(join(tmpdir(), "pinar-helper-ext-"));
+    const helperDir = tempFixtureSync("pinar-helper-ext-");
     writeFileSync(join(helperDir, "pinar.js"), "");
     assert.equal(hookExtensionPath("/missing-pinar-root", join(helperDir, "pinar")), join(helperDir, "pinar.js"));
   });
@@ -77,7 +93,7 @@ describe("install-hooks", () => {
 
   test("Darwin ensure command skips open while the tray PID is alive", () => {
     if (process.platform !== "darwin") return;
-    const home = mkdtempSync(join(tmpdir(), "pinar-running-tray-"));
+    const home = tempFixtureSync("pinar-running-tray-");
     mkdirSync(join(home, ".pinar"), { recursive: true });
     writeFileSync(join(home, ".pinar", "tray.pid"), `${process.pid}\n`);
 
@@ -88,7 +104,7 @@ describe("install-hooks", () => {
 
   test("Darwin ensure command serializes concurrent cold launches", async () => {
     if (process.platform !== "darwin") return;
-    const home = mkdtempSync(join(tmpdir(), "pinar-concurrent-launch-"));
+    const home = tempFixtureSync("pinar-concurrent-launch-");
     const pinarDir = join(home, ".pinar");
     const countPath = join(home, "open-count");
     const opener = join(home, "fake-open");
@@ -213,7 +229,7 @@ describe("install-hooks", () => {
   });
 
   test("installHooks writes user files without clobbering siblings", async () => {
-    const home = await mkdtemp(join(tmpdir(), "pinar-hooks-"));
+    const home = await tempFixture("pinar-hooks-");
     await mkdir(join(home, ".claude"), { recursive: true });
     await writeFile(join(home, ".claude", "settings.json"), `${JSON.stringify({ hooks: { Stop: [] } }, null, 2)}\n`);
     await mkdir(join(home, ".cursor"), { recursive: true });
@@ -275,7 +291,7 @@ describe("install-hooks", () => {
   });
 
   test("installHooks writes a PowerShell-safe Grok command on Windows", async () => {
-    const home = await mkdtemp(join(tmpdir(), "pinar-hooks-win-"));
+    const home = await tempFixture("pinar-hooks-win-");
     await installHooks({
       home,
       log: () => {},
@@ -290,7 +306,7 @@ describe("install-hooks", () => {
   });
 
   test("bundledHelperDir matches only the compiled app helper with ensure.mjs beside it", () => {
-    const dir = mkdtempSync(join(tmpdir(), "pinar-bundled-"));
+    const dir = tempFixtureSync("pinar-bundled-");
     const helpers = join(dir, "app", "Helpers");
     mkdirSync(helpers, { recursive: true });
     writeFileSync(join(helpers, "ensure.mjs"), "");
@@ -328,7 +344,7 @@ describe("install-hooks", () => {
   }
 
   test("installHooks materializes the bundled helper into pinar home on Windows", async () => {
-    const home = await mkdtemp(join(tmpdir(), "pinar-bundled-home-"));
+    const home = await tempFixture("pinar-bundled-home-");
     await seedBundledHelper(home);
     const pinarHomeDir = join(home, ".pinar");
     const execPath = join(home, "app", "Helpers", "pinar.exe");
@@ -358,7 +374,7 @@ describe("install-hooks", () => {
   });
 
   test("installHooks skips pinar.cmd when a standalone pinar.exe is installed", async () => {
-    const home = await mkdtemp(join(tmpdir(), "pinar-bundled-standalone-"));
+    const home = await tempFixture("pinar-bundled-standalone-");
     await seedBundledHelper(home);
     const bin = join(home, ".pinar", "bin");
     await mkdir(bin, { recursive: true });
@@ -373,7 +389,7 @@ describe("install-hooks", () => {
   });
 
   test("installHooks second call does not rewrite identical materialized files", async () => {
-    const home = await mkdtemp(join(tmpdir(), "pinar-bundled-mtime-"));
+    const home = await tempFixture("pinar-bundled-mtime-");
     await seedBundledHelper(home);
     const execPath = join(home, "app", "Helpers", "pinar.exe");
     const targets = [join(home, ".pinar", "hooks", "ensure.mjs"), join(home, ".pinar", "bin", "pinar.cmd")];

@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
 	bundledHelperCandidates,
 	bundledHelperPath,
@@ -18,9 +18,20 @@ import {
 	usesShell,
 } from "./local-server";
 
+// Suite-owned temp fixtures are removed by the runner's afterEach hook, on pass and on failure.
+const tempDirs: string[] = [];
+function tempFixture(prefix: string) {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 describe("bundled helper paths", () => {
 	test("runningAppBundle walks up to the .app wrapper", () => {
-		const root = mkdtempSync(join(tmpdir(), "pinar-bundle-"));
+		const root = tempFixture("pinar-bundle-");
 		const app = join(root, "Pinar.app");
 		const execPath = join(app, "Contents", "MacOS", ".cottontail-tmp", "run", "launcher");
 		mkdirSync(dirname(execPath), { recursive: true });
@@ -29,7 +40,7 @@ describe("bundled helper paths", () => {
 	});
 
 	test("pinarBin prefers the helper inside Contents/Helpers", () => {
-		const root = mkdtempSync(join(tmpdir(), "pinar-helper-"));
+		const root = tempFixture("pinar-helper-");
 		const app = join(root, "Pinar.app");
 		const execPath = join(app, "Contents", "MacOS", "Pinar");
 		const helper = join(app, "Contents", "Helpers", "pinar");
@@ -62,7 +73,7 @@ describe("bundled helper paths", () => {
 	});
 
 	test("runningAppRoot finds a Windows app folder with Helpers/pinar.exe", () => {
-		const root = mkdtempSync(join(tmpdir(), "pinar-win-bundle-"));
+		const root = tempFixture("pinar-win-bundle-");
 		const execPath = join(root, "runtime", "bun.exe");
 		const helper = join(root, "Helpers", "pinar.exe");
 		mkdirSync(dirname(execPath), { recursive: true });
@@ -82,7 +93,7 @@ describe("bundled helper paths", () => {
 	});
 
 	test("runningAppRoot finds the Setup app folder with Resources/app/Helpers/pinar.exe", () => {
-		const root = mkdtempSync(join(tmpdir(), "pinar-setup-bundle-"));
+		const root = tempFixture("pinar-setup-bundle-");
 		const app = join(root, "app");
 		const execPath = join(app, "bin", "bun.exe");
 		const helper = join(app, "Resources", "app", "Helpers", "pinar.exe");
@@ -103,7 +114,7 @@ describe("bundled helper paths", () => {
 	});
 
 	test("runningAppRoot ignores a Resources/app dir without Helpers/pinar.exe", () => {
-		const root = mkdtempSync(join(tmpdir(), "pinar-setup-partial-"));
+		const root = tempFixture("pinar-setup-partial-");
 		const app = join(root, "app");
 		const execPath = join(app, "bin", "bun.exe");
 		mkdirSync(dirname(execPath), { recursive: true });
@@ -167,7 +178,7 @@ describe("helper process env", () => {
 
 describe("data home", () => {
 	test("ensurePinarHome recreates a missing folder and shots dir", () => {
-		const root = join(mkdtempSync(join(tmpdir(), "pinar-home-")), "gone");
+		const root = join(tempFixture("pinar-home-"), "gone");
 		expect(existsSync(root)).toBe(false);
 		expect(ensurePinarHome(root)).toBe(root);
 		expect(existsSync(root)).toBe(true);
