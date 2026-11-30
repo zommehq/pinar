@@ -1,13 +1,10 @@
 name: CI
 
-# Typecheck and the unit suites on every pull request and on main. The runner
-# label comes from repository variables with GitHub-hosted defaults.
+# Typecheck and the unit suites on every pull request. The runner label comes
+# from repository variables with GitHub-hosted defaults.
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
