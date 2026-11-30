@@ -23,6 +23,23 @@ const locale = {
     whatChanged: "Ce qui a changé",
   },
   releases: {
+    "v0.11.2": {
+      changes: {
+        "release-integration-checks": {
+          description:
+            "Les tests de la version s’exécutent une seule fois sur la demande d’intégration, avant l’arrivée des changements sur la branche principale.",
+          title: "Validation de la version avant la fusion",
+        },
+        "test-directory-cleanup": {
+          description:
+            "Les tests d’installation et de navigateur suppriment les répertoires temporaires qu’ils créent et conservent les fichiers de diagnostic en cas d’échec.",
+          title: "Nettoyage après les tests automatisés",
+        },
+      },
+      summary:
+        "Cette mise à jour améliore la validation des versions et le nettoyage des fichiers temporaires des tests automatisés.",
+      title: "Mise à jour de maintenance",
+    },
     "v0.11.1": {
       changes: {
         "desktop-release-windows": {

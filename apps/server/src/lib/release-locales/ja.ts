@@ -21,6 +21,23 @@ const locale = {
     whatChanged: "変更内容",
   },
   releases: {
+    "v0.11.2": {
+      changes: {
+        "release-integration-checks": {
+          description:
+            "変更がメインブランチに入る前に、統合用プルリクエストでリリースのテストを一度だけ実行します。",
+          title: "マージ前にリリースを検証",
+        },
+        "test-directory-cleanup": {
+          description:
+            "インストールテストとブラウザーテストは、自分で作成した一時ディレクトリを削除します。テストが失敗した場合は診断ファイルを残します。",
+          title: "自動テスト後のクリーンアップ",
+        },
+      },
+      summary:
+        "リリース前の検証と、自動テストで使う一時ファイルの後片付けを改善しました。",
+      title: "メンテナンスアップデート",
+    },
     "v0.11.1": {
       changes: {
         "desktop-release-windows": {

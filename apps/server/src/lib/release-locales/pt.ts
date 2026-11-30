@@ -23,6 +23,23 @@ const locale = {
     whatChanged: "O que mudou",
   },
   releases: {
+    "v0.11.2": {
+      changes: {
+        "release-integration-checks": {
+          description:
+            "Os testes da versão rodam uma vez no PR de integração, antes de as mudanças chegarem à branch principal.",
+          title: "Verificação da versão antes do merge",
+        },
+        "test-directory-cleanup": {
+          description:
+            "Os testes de instalação e de navegador removem os diretórios temporários que criam e preservam os arquivos de diagnóstico quando um teste falha.",
+          title: "Limpeza após os testes automatizados",
+        },
+      },
+      summary:
+        "Esta atualização melhora a verificação das versões e a limpeza de arquivos temporários dos testes automatizados.",
+      title: "Atualização de manutenção",
+    },
     "v0.11.1": {
       changes: {
         "desktop-release-windows": {
