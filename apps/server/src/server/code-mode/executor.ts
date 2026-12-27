@@ -9,13 +9,6 @@
 // This file is the contract shared by the slices that run in parallel. The
 // signatures below are fixed; slice 3a replaces the body of runPinarCode.
 
-import {
-  CodeModeAbortedError,
-  CodeModeError,
-  CodeModeTimeoutError,
-  experimental_runCodeMode as runCodeMode,
-  experimental_setMaxWorkers,
-} from "@ai-sdk/code-mode";
 import { jsonSchema, tool, type Tool, type ToolExecutionOptions } from "ai";
 import { validateArgs, type ToolInputSchema } from "../assistant/validate";
 import type { CodeModeCatalog, CodeModeCatalogEntry } from "./catalog";
@@ -41,7 +34,22 @@ export interface CodeModeLimits {
 // first line. A fixed budget skips that query on every runtime.
 export const CODE_MODE_MAX_WORKERS = 4;
 export const CODE_MODE_MAX_WRITES = 50;
-experimental_setMaxWorkers(CODE_MODE_MAX_WORKERS);
+
+type CodeModePackage = typeof import("@ai-sdk/code-mode");
+
+let loadedPackage: Promise<CodeModePackage> | null = null;
+
+// Loaded on the first run, never with this module. While it loads, the package
+// makes random bytes, which workerd refuses outside a request, and needs a
+// module URL, which a bundled Worker does not have: a static import here stops
+// the whole Worker from starting.
+function loadCodeModePackage(): Promise<CodeModePackage> {
+  loadedPackage ??= import("@ai-sdk/code-mode").then((codeMode) => {
+    codeMode.experimental_setMaxWorkers(CODE_MODE_MAX_WORKERS);
+    return codeMode;
+  });
+  return loadedPackage;
+}
 
 export const CODE_MODE_DEFAULT_LIMITS: CodeModeLimits = {
   timeoutMs: 30_000,
@@ -100,6 +108,7 @@ interface BridgeFailure {
 }
 
 interface BridgeState {
+  codeMode: CodeModePackage;
   calls: number;
   writeAttempts: number;
   completedWrites: number;
@@ -127,11 +136,11 @@ function errorResult(code: CodeModeErrorCode, message: string, state: BridgeStat
 function refuse(state: BridgeState, failure: BridgeFailure): never {
   if (failure.code === "write_limit") {
     state.failure = failure;
-    throw new CodeModeError(failure.message, failure.code);
+    throw new state.codeMode.CodeModeError(failure.message, failure.code);
   }
   if (state.failure === null) state.failure = failure;
-  if (failure.code === "UNAUTHORIZED") throw new CodeModeError(failure.message, failure.code);
-  throw new CodeModeError("Host call refused.", "PINAR_REFUSED");
+  if (failure.code === "UNAUTHORIZED") throw new state.codeMode.CodeModeError(failure.message, failure.code);
+  throw new state.codeMode.CodeModeError("Host call refused.", "PINAR_REFUSED");
 }
 
 function linkSignal(source: AbortSignal | undefined, controller: AbortController): () => void {
@@ -146,7 +155,7 @@ function linkSignal(source: AbortSignal | undefined, controller: AbortController
 }
 
 async function acquireSlot(state: BridgeState, maxConcurrent: number): Promise<void> {
-  if (state.controller.signal.aborted) throw new CodeModeAbortedError();
+  if (state.controller.signal.aborted) throw new state.codeMode.CodeModeAbortedError();
   if (state.active < maxConcurrent) {
     state.active += 1;
     return;
@@ -160,7 +169,7 @@ async function acquireSlot(state: BridgeState, maxConcurrent: number): Promise<v
       const index = state.waiting.indexOf(grant);
       if (index >= 0) state.waiting.splice(index, 1);
       state.controller.signal.removeEventListener("abort", onAbort);
-      reject(new CodeModeAbortedError());
+      reject(new state.codeMode.CodeModeAbortedError());
     };
     state.waiting.push(grant);
     state.controller.signal.addEventListener("abort", onAbort, { once: true });
@@ -204,8 +213,8 @@ function buildSandboxSource(entries: CodeModeCatalogEntry[], js: string): string
 
 function classifyError(error: unknown, state: BridgeState): CodeModeRunResult {
   if (state.failure !== null) return errorResult(state.failure.code, state.failure.message, state);
-  if (error instanceof CodeModeTimeoutError) return errorResult("timeout", "Code mode execution timed out.", state);
-  if (error instanceof CodeModeAbortedError || state.controller.signal.aborted) {
+  if (error instanceof state.codeMode.CodeModeTimeoutError) return errorResult("timeout", "Code mode execution timed out.", state);
+  if (error instanceof state.codeMode.CodeModeAbortedError || state.controller.signal.aborted) {
     return errorResult("aborted", "Code mode execution was aborted.", state);
   }
   if (error instanceof Error && (error.name === "InternalError" || /out of memory/i.test(error.message))) {
@@ -223,8 +232,15 @@ export async function runPinarCode(input: {
   abortSignal?: AbortSignal;
 }): Promise<CodeModeRunResult> {
   const limits: CodeModeLimits = { ...CODE_MODE_DEFAULT_LIMITS, ...input.limits };
+  let codeMode: CodeModePackage;
+  try {
+    codeMode = await loadCodeModePackage();
+  } catch {
+    const message = "Code execution is not available on this server.";
+    return { status: "error", code: "script_error", message, hostCalls: 0, ...(limits.maxWrites === undefined ? {} : { writes: 0 }) };
+  }
   const state: BridgeState = {
-    calls: 0, writeAttempts: 0, completedWrites: 0, maxWrites: limits.maxWrites,
+    codeMode, calls: 0, writeAttempts: 0, completedWrites: 0, maxWrites: limits.maxWrites,
     active: 0, waiting: [], failure: null, controller: new AbortController(),
   };
   if (input.abortSignal?.aborted) return errorResult("aborted", "Code mode execution was aborted.", state);
@@ -267,7 +283,7 @@ export async function runPinarCode(input: {
       state.completedWrites += 1;
       return "value" in decision ? decision.value : { ok: true };
     } catch (error) {
-      if (error instanceof CodeModeError) throw error;
+      if (error instanceof state.codeMode.CodeModeError) throw error;
       if (callController.signal.aborted) refuse(state, { code: "aborted", message: "Code mode execution was aborted." });
       if (error instanceof CodeModeUnauthorizedError) {
         refuse(state, { code: error.code, message: error.message });
@@ -298,7 +314,7 @@ export async function runPinarCode(input: {
   });
 
   try {
-    const value = await runCodeMode({
+    const value = await codeMode.experimental_runCodeMode({
       js: buildSandboxSource(input.catalog.entries, input.js),
       tools,
       toolExecutionOptions: { abortSignal: state.controller.signal },
