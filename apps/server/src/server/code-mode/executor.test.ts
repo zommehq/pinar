@@ -1,5 +1,6 @@
 import { experimental_setMaxWorkers } from "@ai-sdk/code-mode";
 import { expect, test } from "bun:test";
+import { fileURLToPath } from "node:url";
 import type { CodeModeCatalog } from "./catalog";
 import { CODE_MODE_DEFAULT_LIMITS, CODE_MODE_MAX_WORKERS, CodeModeUnauthorizedError, runPinarCode, type CodeModeHost } from "./executor";
 
@@ -447,20 +448,20 @@ test("scripts run without reading the system memory (Deno on EdgeR has no sys ac
   }
 }, 30000);
 
-// While it loads, the package does what workerd refuses outside a request, so
-// one static import of it stops the whole Cloudflare Worker from starting.
-test("no server module loads the sandbox package before the first run", async () => {
-  const root = new URL("../../", import.meta.url).pathname;
-  const loaders: string[] = [];
+// The package cannot load on workerd, so one static import of it stops the
+// whole Cloudflare Worker from starting.
+test("no server module imports the sandbox package statically", async () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const found: string[] = [];
   for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(root)) {
     if (file.includes(".test.")) continue;
     const transpiler = new Bun.Transpiler({ loader: file.endsWith(".tsx") ? "tsx" : "ts" });
     const imports = transpiler.scanImports(await Bun.file(`${root}${file}`).text());
-    for (const found of imports) {
-      if (found.path === "@ai-sdk/code-mode") loaders.push(`${file}: ${found.kind}`);
+    for (const { kind, path } of imports) {
+      if (path === "@ai-sdk/code-mode" && kind !== "dynamic-import") found.push(file);
     }
   }
-  expect(loaders).toEqual(["server/code-mode/executor.ts: dynamic-import"]);
+  expect(found).toEqual([]);
 });
 
 test("default limits are the exported contract", () => {

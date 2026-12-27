@@ -39,15 +39,21 @@ type CodeModePackage = typeof import("@ai-sdk/code-mode");
 
 let loadedPackage: Promise<CodeModePackage> | null = null;
 
-// Loaded on the first run, never with this module. While it loads, the package
-// makes random bytes, which workerd refuses outside a request, and needs a
-// module URL, which a bundled Worker does not have: a static import here stops
-// the whole Worker from starting.
+// Loaded on the first run, never with this module. The package cannot load on
+// workerd: it makes random bytes in global scope and needs a module URL, which
+// a bundled Worker does not have. With a static import the whole Worker does
+// not start; loaded here, only code mode is unavailable there.
 function loadCodeModePackage(): Promise<CodeModePackage> {
-  loadedPackage ??= import("@ai-sdk/code-mode").then((codeMode) => {
-    codeMode.experimental_setMaxWorkers(CODE_MODE_MAX_WORKERS);
-    return codeMode;
-  });
+  loadedPackage ??= import("@ai-sdk/code-mode").then(
+    (codeMode) => {
+      codeMode.experimental_setMaxWorkers(CODE_MODE_MAX_WORKERS);
+      return codeMode;
+    },
+    (error: unknown) => {
+      loadedPackage = null;
+      throw error;
+    },
+  );
   return loadedPackage;
 }
 
@@ -232,12 +238,16 @@ export async function runPinarCode(input: {
   abortSignal?: AbortSignal;
 }): Promise<CodeModeRunResult> {
   const limits: CodeModeLimits = { ...CODE_MODE_DEFAULT_LIMITS, ...input.limits };
+  const notRun = (code: CodeModeErrorCode, message: string): CodeModeRunResult => (
+    { status: "error", code, message, hostCalls: 0, ...(limits.maxWrites === undefined ? {} : { writes: 0 }) }
+  );
+  if (input.abortSignal?.aborted) return notRun("aborted", "Code mode execution was aborted.");
   let codeMode: CodeModePackage;
   try {
     codeMode = await loadCodeModePackage();
-  } catch {
-    const message = "Code execution is not available on this server.";
-    return { status: "error", code: "script_error", message, hostCalls: 0, ...(limits.maxWrites === undefined ? {} : { writes: 0 }) };
+  } catch (error) {
+    console.error("code mode: the sandbox package did not load", error);
+    return notRun("script_error", "Code execution is not available on this server.");
   }
   const state: BridgeState = {
     codeMode, calls: 0, writeAttempts: 0, completedWrites: 0, maxWrites: limits.maxWrites,
