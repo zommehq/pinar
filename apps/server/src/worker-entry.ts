@@ -5,6 +5,7 @@ import {
   sendStorageExpiryNotices,
   type CloudEnv,
 } from "./server/cloud-api";
+import { workersEnv } from "./server/workers-env";
 import { FREE_CLOUD_RETENTION_DAYS } from "./lib/retention";
 
 type TanstackFetch = typeof import("./tanstack-server-entry")["default"]["fetch"];
@@ -32,7 +33,8 @@ export default {
     const fetch = await getTanstackFetch();
     return fetch(request, { context: { waitUntil: (promise) => context.waitUntil(promise) } });
   },
-  async scheduled(_controller: ScheduledController, env: CloudEnv, context: ExecutionContext) {
+  async scheduled(_controller: ScheduledController, source: CloudEnv, context: ExecutionContext) {
+    const env = workersEnv(source);
     context.waitUntil(Promise.all([
       cleanupOldRecords(env, FREE_CLOUD_RETENTION_DAYS),
       reconcileBillingEntitlements(env),

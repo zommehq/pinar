@@ -295,6 +295,18 @@ describe("createOpenAiCompatibleAi", () => {
     assert.equal(transcriptionError.message, "ai request failed: 500");
   });
 
+  test("a redirect is a failure and is not followed, for chat and for transcription", async () => {
+    for (const input of [
+      { messages: [{ content: "x", role: "user" }] },
+      { audio: { body: new Response("x").body, contentType: "audio/webm" } },
+    ]) {
+      const { ai, fake } = makeAi(() => new Response(null, { headers: { location: "https://other.example.invalid/" }, status: 307 }));
+      const error = await captureError(ai.run("model", input));
+      assert.equal(error.message, "ai request failed: 307");
+      assert.deepEqual(fake.calls.map((call) => call.redirect), ["manual"]);
+    }
+  });
+
   test("a fetch TimeoutError passes through unwrapped", async () => {
     const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
     const fetchImpl: typeof fetch = async () => {

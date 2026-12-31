@@ -2,7 +2,7 @@ import type { CloudEnv } from "../cloud-api";
 
 // REST email adapter for the self-hosted EdgeR runtime: it replaces the
 // Cloudflare `EMAIL` binding with the Cloudflare Email Service API, using the
-// same request shape as the Cinzel server (bearer auth, `redirect: "error"`,
+// same request shape as the Cinzel server (bearer auth, no redirect followed,
 // 15 s timeout, status + numeric error codes in failures only).
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -81,7 +81,9 @@ export function createRestEmail(config: RestEmailConfig): RestEmail {
           "Content-Type": "application/json",
         },
         method: "POST",
-        redirect: "error",
+        // A 3xx comes back as it is and is a failure below, so the token never
+        // goes to another host. workerd refuses redirect: "error".
+        redirect: "manual",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       let envelope: CloudflareEnvelope = {};

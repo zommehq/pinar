@@ -87,7 +87,7 @@ describe("createRestEmail", () => {
     assert.equal(call.method, "POST");
     assert.equal(call.headers.authorization, `Bearer ${API_TOKEN}`);
     assert.equal(call.headers["content-type"], "application/json");
-    assert.equal(call.redirect, "error");
+    assert.equal(call.redirect, "manual");
     assert.ok(call.signal instanceof AbortSignal);
     assert.equal(call.signal.aborted, false);
     assert.deepEqual(JSON.parse(call.body), {
@@ -97,6 +97,13 @@ describe("createRestEmail", () => {
       text: "Your Pinar sign-in code is 123456. It expires in 10 minutes.",
       to: "dev@example.com",
     });
+  });
+
+  test("a redirect is a failure and is not followed", async () => {
+    const { email, fake } = makeEmail(() => new Response(null, { headers: { location: "https://other.example.invalid/" }, status: 307 }));
+    const error = await captureError(email.send(pinarMessage()));
+    assert.equal(error.message, "email send failed: 307");
+    assert.equal(fake.calls.length, 1);
   });
 
   test("returns an empty messageId when the response carries none", async () => {
