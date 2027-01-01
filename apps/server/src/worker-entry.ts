@@ -5,6 +5,8 @@ import {
   sendStorageExpiryNotices,
   type CloudEnv,
 } from "./server/cloud-api";
+import { assistantMarginMonitor } from "./server/assistant/margin-monitor";
+import { FREQUENT_CRON, runScheduledJobs, type ScheduledJob } from "./server/scheduled-jobs";
 import { workersEnv } from "./server/workers-env";
 import { FREE_CLOUD_RETENTION_DAYS } from "./lib/retention";
 
@@ -25,6 +27,19 @@ if (import.meta.hot) {
   });
 }
 
+// The same jobs of the EdgeR build (edger-server-entry.ts).
+const dailyJobs: ScheduledJob[] = [
+  { name: "cleanupOldRecords", run: (env) => cleanupOldRecords(env, FREE_CLOUD_RETENTION_DAYS) },
+  { name: "reconcileBillingEntitlements", run: (env) => reconcileBillingEntitlements(env) },
+  { name: "refundStaleAiReservations", run: (env) => refundStaleAiReservations(env) },
+  { name: "sendStorageExpiryNotices", run: (env) => sendStorageExpiryNotices(env) },
+  { name: "assistantMarginMonitor", run: (env, now) => assistantMarginMonitor(env, now) },
+];
+// Every 5 minutes: a turn orphaned by a process that died gives its credits back.
+const frequentJobs: ScheduledJob[] = [
+  { name: "refundStaleAiReservations", run: (env) => refundStaleAiReservations(env) },
+];
+
 export default {
   // The ExecutionContext reaches the API routes as the request context: an
   // assistant turn registers its answer write and settlement with waitUntil,
@@ -33,13 +48,8 @@ export default {
     const fetch = await getTanstackFetch();
     return fetch(request, { context: { waitUntil: (promise) => context.waitUntil(promise) } });
   },
-  async scheduled(_controller: ScheduledController, source: CloudEnv, context: ExecutionContext) {
-    const env = workersEnv(source);
-    context.waitUntil(Promise.all([
-      cleanupOldRecords(env, FREE_CLOUD_RETENTION_DAYS),
-      reconcileBillingEntitlements(env),
-      refundStaleAiReservations(env),
-      sendStorageExpiryNotices(env),
-    ]));
+  async scheduled(controller: ScheduledController, source: CloudEnv, context: ExecutionContext) {
+    const jobs = controller.cron === FREQUENT_CRON ? frequentJobs : dailyJobs;
+    context.waitUntil(runScheduledJobs(jobs, workersEnv(source), new Date()));
   },
 };
