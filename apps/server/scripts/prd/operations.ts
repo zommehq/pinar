@@ -834,6 +834,42 @@ async function postPromoteVersion(
   return response.status;
 }
 
+/**
+ * Moves the default version and says whether it is live. The answer can be
+ * lost after EdgeR applied the change (a timeout, a dropped connection, a
+ * proxy error), so then the list of versions decides, never a guess.
+ */
+async function moveTo(
+  edgerUrl: string,
+  apiKey: string,
+  workerName: string,
+  version: string,
+  deps: OperationDependencies,
+): Promise<{ live: boolean; why: string }> {
+  let why: string;
+  try {
+    const status = await postPromoteVersion(edgerUrl, apiKey, workerName, version, deps);
+    if (status === 200) return { live: true, why: "" };
+    why = String(status);
+    if (status < 500) return { live: false, why };
+  } catch (error) {
+    if (deps.signal?.aborted) {
+      deps.log(`interrupted while promoting ${version}: the live version is unknown; run smoke`);
+      throw error;
+    }
+    why = "no answer";
+  }
+  let liveNow: string | undefined;
+  try {
+    liveNow = await readCurrentVersion(edgerUrl, apiKey, workerName, deps);
+  } catch (error) {
+    if (deps.signal?.aborted) throw error;
+    throw new PrdError(`promoting ${version}: ${why}; the live version is unknown, run smoke`);
+  }
+  deps.log(`promoting ${version}: ${why}; the live version is ${liveNow ?? "none"}`);
+  return { live: liveNow === version, why };
+}
+
 async function doPromote(args: PrdArgs, deps: OperationDependencies): Promise<number> {
   const version = args.version!;
   const workerName = WORKERS[args.env].name;
@@ -842,8 +878,8 @@ async function doPromote(args: PrdArgs, deps: OperationDependencies): Promise<nu
     const { apiKey, edgerUrl } = await readEdgerGroup(session, args.env);
     const previous = await readCurrentVersion(edgerUrl, apiKey, workerName, deps);
     const previousVersion = previous !== undefined && previous !== version ? previous : undefined;
-    const status = await postPromoteVersion(edgerUrl, apiKey, workerName, version, deps);
-    if (status !== 200) throw new PrdError(`promote failed: ${status}`);
+    const moved = await moveTo(edgerUrl, apiKey, workerName, version, deps);
+    if (!moved.live) throw new PrdError(`promote failed: ${moved.why}`);
     let smokeOk = true;
     try {
       await smokeIn(
@@ -899,10 +935,13 @@ async function doPromote(args: PrdArgs, deps: OperationDependencies): Promise<nu
       deps.log("migrations are not rolled back");
       return 1;
     }
-    const rollbackStatus = await postPromoteVersion(edgerUrl, apiKey, workerName, previousVersion, deps);
-    if (rollbackStatus !== 200) {
+    const back = await moveTo(edgerUrl, apiKey, workerName, previousVersion, deps).catch((error: unknown) => {
+      if (deps.signal?.aborted || !(error instanceof PrdError)) throw error;
+      return { live: false, why: error.message };
+    });
+    if (!back.live) {
       deps.log(
-        `smoke failed after promote: ${version} did not pass smoke; rollback to ${previousVersion} failed: ${rollbackStatus}`,
+        `smoke failed after promote: ${version} did not pass smoke; rollback to ${previousVersion} failed: ${back.why}`,
       );
       deps.log("migrations are not rolled back");
       return 1;

@@ -254,6 +254,13 @@ describe("runWslInstall", () => {
     ]);
   });
 
+  test("a staging payload runs the installer for staging", async () => {
+    const world = freshWorld();
+    const staging = payload({ envName: "staging", env: { DEPLOYMENT_ENV: "staging" } });
+    assert.equal(await runWslInstall(staging, receiverDeps(world)), 0);
+    assert.deepEqual(world.specs[0].args.slice(3, 5), ["--env", "staging"]);
+  });
+
   test("a commit that drifted from the payload refuses before any file or child", async () => {
     const world = freshWorld();
     const code = await runWslInstall(payload(), receiverDeps(world, { commit: OTHER_COMMIT }));

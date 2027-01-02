@@ -735,6 +735,18 @@ describe("install (Windows/WSL)", () => {
     assert.equal(world.closed, 1);
   });
 
+  test("a staging install keeps its environment on the way to WSL", async () => {
+    const world = freshWorld();
+    const code = await executeOperation(
+      installArgs({ checkout: fixtureCheckout(), wslCheckout: WSL, env: "staging" }),
+      wslDeps(world),
+    );
+    assert.equal(code, 0, JSON.stringify(world.logs));
+    const payload = JSON.parse(world.specs[1].stdin as string) as { envName: string; env: Record<string, string> };
+    assert.equal(payload.envName, "staging");
+    assert.deepEqual(payload.env, { DEPLOYMENT_ENV: "staging" });
+  });
+
   test("session.config.wslDistro with spaces stays one native argv element on both wsl.exe invocations", async () => {
     const client = fixtureCheckout();
     const world = freshWorld();
@@ -1201,13 +1213,19 @@ describe("promote", () => {
       promoteStatus?: number;
       secondRead?: string;
       workersStatus?: number;
+      /** What happens to each promote, in order; the rest answer 200. */
+      answers?: ("lost-after" | "lost-before" | "proxy-error-after")[];
+      /** The list of versions stops answering after this many reads. */
+      readsBeforeFailure?: number;
     } = {},
   ): HttpFetcher {
     let current = options.previous ?? "1.2.2";
     let reads = 0;
+    const answers = [...(options.answers ?? [])];
     return makeFetcher(world, (record) => {
       if (record.url === `${EDGER_URL}/api/admin/workers`) {
         reads += 1;
+        if (reads > (options.readsBeforeFailure ?? Infinity)) throw new TypeError("connection reset RAW");
         if (options.workersStatus !== undefined && options.workersStatus !== 200) {
           return new Response("", { status: options.workersStatus });
         }
@@ -1218,8 +1236,11 @@ describe("promote", () => {
         if (options.promoteStatus !== undefined && options.promoteStatus !== 200) {
           return new Response('{"error":"denied: RAW","code":"BAD_STATE"}', { status: options.promoteStatus });
         }
+        const answer = answers.shift();
+        if (answer === "lost-before") throw new TypeError("connection reset RAW");
         current = record.url.split("version=")[1] ?? current;
-        return new Response("", { status: 200 });
+        if (answer === "lost-after") throw new TypeError("connection reset RAW");
+        return new Response("", { status: answer === "proxy-error-after" ? 502 : 200 });
       }
       const suffix = record.url.slice(INVOKE_PREFIX.length);
       const routes: Record<string, { status: number; body: string }> = {
@@ -1267,6 +1288,61 @@ describe("promote", () => {
     assert.equal(world.openSessionCalls.length, 1, "the smoke uses the session of the promote");
   });
 
+  const promoted = (world: World): string[] =>
+    world.fetches.flatMap((f) => f.url.split("/promote?version=")[1] ?? []);
+
+  for (const answer of ["lost-after", "proxy-error-after"] as const) {
+    test(`a promote with its answer lost is still checked (${answer})`, async () => {
+      const good = freshWorld();
+      assert.equal(await executeOperation(promoteArgs(), makeDeps(good, { fetcher: promoteFetcher(good, { answers: [answer] }) })), 0);
+      assert.deepEqual(promoted(good), ["1.2.3"]);
+      assert.ok(good.logs.some((line) => line.includes("the live version is 1.2.3")));
+      assert.ok(good.logs.includes("promoted 1.2.3 (production)"));
+
+      const bad = freshWorld();
+      const fetcher = promoteFetcher(bad, { answers: [answer], healthOverrides: { hasDb: false } });
+      assert.equal(await executeOperation(promoteArgs(), makeDeps(bad, { fetcher })), 1);
+      assert.deepEqual(promoted(bad), ["1.2.3", "1.2.2"], "the bad version is rolled back");
+      assert.ok(!bad.logs.join(" ").includes("RAW"));
+    });
+  }
+
+  test("a promote that never arrived says which version is live and changes nothing else", async () => {
+    const world = freshWorld();
+    const code = await executeOperation(promoteArgs(), makeDeps(world, { fetcher: promoteFetcher(world, { answers: ["lost-before"] }) }));
+    assert.equal(code, 1);
+    assert.deepEqual(promoted(world), ["1.2.3"]);
+    assert.ok(world.logs.some((line) => line.includes("the live version is 1.2.2")));
+    assert.ok(!world.fetches.some((f) => f.url.endsWith("/api/health")));
+  });
+
+  test("a promote and a list that both go unanswered leave the live version unknown, and say so", async () => {
+    const world = freshWorld();
+    const fetcher = promoteFetcher(world, { answers: ["lost-after"], readsBeforeFailure: 1 });
+    assert.equal(await executeOperation(promoteArgs(), makeDeps(world, { fetcher })), 1);
+    assert.ok(world.logs.some((line) => line.includes("the live version is unknown")));
+    assert.ok(!world.logs.join(" ").includes("RAW"));
+  });
+
+  test("a rollback with its answer lost is confirmed by the list of versions", async () => {
+    for (const [answer, outcome] of [["lost-after", "rolled back to 1.2.2: health responded"], ["lost-before", "rollback to 1.2.2 failed"]] as const) {
+      const world = freshWorld();
+      const healthOverrides = { hasDb: false };
+      const fetcher = promoteFetcher(world, { answers: [undefined as never, answer], healthOverrides });
+      assert.equal(await executeOperation(promoteArgs(), makeDeps(world, { fetcher })), 1);
+      assert.ok(world.logs.some((line) => line.includes(outcome)), JSON.stringify(world.logs));
+      assert.ok(world.logs.includes("migrations are not rolled back"));
+    }
+  });
+
+  test("a version that was already live is not rolled back to itself", async () => {
+    const world = freshWorld();
+    const fetcher = promoteFetcher(world, { previous: "1.2.3", healthOverrides: { hasDb: false } });
+    assert.equal(await executeOperation(promoteArgs(), makeDeps(world, { fetcher })), 1);
+    assert.deepEqual(promoted(world), ["1.2.3"]);
+    assert.ok(world.logs.some((line) => line.includes("no previous version to roll back to")));
+  });
+
   test("no previous version: a smoke failure says there is no rollback", async () => {
     const world = freshWorld();
     const fetcher = makeFetcher(world, (record) => {
@@ -1308,7 +1384,8 @@ describe("promote", () => {
     const deps = makeDeps(world, { fetcher: promoteFetcher(world, { promoteStatus: 500 }) });
     const code = await executeOperation(promoteArgs(), deps);
     assert.equal(code, 1);
-    assert.equal(world.fetches.length, 2, "current-version read plus one promote POST");
+    assert.deepEqual(promoted(world), ["1.2.3"], "one POST, never repeated");
+    assert.equal(world.fetches.length, 3, "the list is read before and after a server error");
     assert.ok(!world.fetches.some((f) => f.url.includes("/invoke")));
     const all = world.logs.join("\n");
     assert.ok(all.includes("500"));
