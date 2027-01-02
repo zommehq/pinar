@@ -43,8 +43,9 @@ function payload(overrides: Record<string, unknown> = {}): InstallPayload {
     expectedCommit: COMMIT,
     edgerUrl: EDGER_URL,
     noBuild: false,
-    env: { DEPLOYMENT_ENV: "production", DATABASE_URL: "libsql://fixture.db" },
+    env: { DEPLOYMENT_ENV: "production", AI_MODEL: "model-x" },
     apiKey: API_KEY,
+    envName: "production",
   };
   return { ...base, ...overrides };
 }
@@ -100,6 +101,7 @@ describe("validateInstallPayload", () => {
     const out = validateInstallPayload(payload());
     assert.equal(out.version, "1.2.3");
     assert.equal(out.env.DEPLOYMENT_ENV, "production");
+    assert.equal(out.envName, "production");
   });
 
   test("rejects non-object payloads", () => {
@@ -121,6 +123,8 @@ describe("validateInstallPayload", () => {
       { edgerUrl: "https://user:pass@edger.example" },
       { edgerUrl: undefined },
       { noBuild: "yes" },
+      { envName: "dev" },
+      { envName: undefined },
       { apiKey: undefined },
       { apiKey: "" },
       { apiKey: "a\nb" },
@@ -143,7 +147,15 @@ describe("validateInstallPayload", () => {
     }
   });
 
-  test("extra manifest-declared env keys are allowed; empty apiKey is not", () => {
+  test("staging payloads validate against their own identity", () => {
+    const out = validateInstallPayload(
+      payload({ envName: "staging", env: { DEPLOYMENT_ENV: "staging" } }),
+    );
+    assert.equal(out.envName, "staging");
+    assert.throws(() => validateInstallPayload(payload({ envName: "staging" })));
+  });
+
+  test("extra env keys are allowed; empty apiKey is not", () => {
     assert.equal(
       validateInstallPayload(payload({ env: { DEPLOYMENT_ENV: "production", EXTRA: "x" } })).env.EXTRA,
       "x",
@@ -199,7 +211,7 @@ describe("runWslInstall", () => {
     assert.deepEqual(world.releaseChecks, [{ checkout: CHECKOUT, version: "1.2.3" }]);
     assert.equal(world.filesMaterial.length, 1);
     assert.equal(world.filesMaterial[0].apiKey, API_KEY);
-    assert.equal(world.filesMaterial[0].env.DATABASE_URL, "libsql://fixture.db");
+    assert.equal(world.filesMaterial[0].env.AI_MODEL, "model-x");
     const spec = world.specs[0];
     // The staged installer runs with the exact Bun runtime already in use
     // (process.execPath) — the same one the constant program picked (PATH or
@@ -240,6 +252,13 @@ describe("runWslInstall", () => {
       "--env",
       "production",
     ]);
+  });
+
+  test("a staging payload runs the installer for staging", async () => {
+    const world = freshWorld();
+    const staging = payload({ envName: "staging", env: { DEPLOYMENT_ENV: "staging" } });
+    assert.equal(await runWslInstall(staging, receiverDeps(world)), 0);
+    assert.deepEqual(world.specs[0].args.slice(3, 5), ["--env", "staging"]);
   });
 
   test("a commit that drifted from the payload refuses before any file or child", async () => {

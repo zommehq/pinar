@@ -1,6 +1,7 @@
 /**
- * Installs the Pinar EdgeR artifact (`dist/edger`, from `bun run build:edger`)
- * on a remote EdgeR control plane, as one worker per environment:
+ * Installs the Pinar Workers artifact (`bun run build` output: `dist/server`
+ * and `dist/client`, plus `migrations/`) on a remote EdgeR control plane, as
+ * one worker per environment:
  *
  *   bun run edger:install -- \
  *     --url <edger admin url> --env staging|production --env-file <file> \
@@ -13,31 +14,39 @@
  * given. With `--env production`, `releaseProblems({ requireTag: true })`
  * from `scripts/release-check.mjs` must pass before anything else.
  *
- * `--artifact-dir <dir>` installs from the given artifact directory instead
- * of building: the installer never runs `bun run build:edger` with it, and
- * the directory must contain a `manifest.yaml` (a usage error otherwise).
- * Without the flag the default is `<rootDir>/apps/server/dist/edger`.
+ * `--artifact-dir <dir>` installs from the given directory instead of
+ * building: the installer never runs `bun run build` with it, and the
+ * directory must contain `server/index.js` (a usage error otherwise).
+ * Without the flag the default is `<rootDir>/apps/server/dist`.
+ *
+ * The env file carries only variables: `wrangler.jsonc` vars plus the
+ * closed production extra list (see `workers-package.ts`). Secrets are
+ * names only in the package; their values live in the installation
+ * vault, so a secret carrying a value in the env file is refused.
+ * `DATABASE_URL` and `DATABASE_AUTH_TOKEN` no longer exist in this path.
  *
  * The API key and the env values never reach the log: every printed line
  * is redacted against the key and every non-empty env-file value. The
- * filled manifest exists only under a 0700 temporary directory and is
- * removed afterwards.
+ * generated package exists only under a 0700 temporary directory and is
+ * removed afterwards. Before any install, the same zip goes through
+ * `POST /api/admin/workers/inspect`; anything but a 200 stops the run.
  */
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
-  cpSync,
   existsSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { edgerCloudEnv } from "../src/server/edger/env";
+import {
+  assembleWorkersVars,
+  assertProductionRequiredVars,
+  createWorkersPackage,
+  readCompatibility,
+  type WorkersEnvName,
+} from "./workers-package";
 
 /**
  * The project tsconfig types `src` against node + workerd (no Bun types),
@@ -47,27 +56,25 @@ import { edgerCloudEnv } from "../src/server/edger/env";
  */
 declare const Bun: {
   JSONC: { parse: (text: string) => unknown };
-  YAML: { parse: (text: string) => unknown; stringify: (value: unknown) => string };
 };
 
 const defaultRoot = fileURLToPath(new URL("../../..", import.meta.url));
-const ZIP_CAP = 64 * 1024 * 1024;
 const SEMVER =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const USAGE =
   "usage: bun run edger:install -- --url <edger admin url> --env staging|production --env-file <file> [--api-key-file <file>] [--version <semver>] [--artifact-dir <dir>] [--no-build] [--no-promote]";
 
 /** EdgeR worker per environment (the wrangler names are a different thing). */
-const WORKERS = {
+export const WORKERS = {
   production: { hosts: ["pinar.dev", "www.pinar.dev"], name: "pinar" },
   staging: { hosts: ["stg.pinar.dev"], name: "pinar-stg" },
 } as const;
 
-export type EdgerEnvName = keyof typeof WORKERS;
+export type EdgerEnvName = WorkersEnvName;
 
 export interface InstallArgs {
   apiKeyFile?: string;
-  /** The artifact directory (`--artifact-dir`); never built when present. */
+  /** The prebuilt Workers root (`--artifact-dir`); never built when present. */
   artifactDir?: string;
   build: boolean;
   env: EdgerEnvName;
@@ -86,7 +93,7 @@ export interface ReleaseProblemsResult {
 export type ReleaseProblems = (options: { requireTag?: boolean }) => ReleaseProblemsResult;
 
 export interface RunOptions {
-  /** The `dist/edger` directory; defaults to `<rootDir>/apps/server/dist/edger`. */
+  /** Prebuilt Workers root; defaults to `<rootDir>/apps/server/dist`. */
   artifactDir?: string;
   fetch?: typeof fetch;
   log?: (line: string) => void;
@@ -230,10 +237,10 @@ export function parseInstallArgs(argv: readonly string[]): InstallArgs {
     } else if (flag === "--api-key-file") {
       options.apiKeyFile = value;
     } else if (flag === "--artifact-dir") {
-      // A given directory is used as-is, never built: a missing manifest is
-      // a usage error, like the other bad arguments.
-      if (!existsSync(join(value, "manifest.yaml"))) {
-        failUsage(`--artifact-dir ${value} has no manifest.yaml`);
+      // A given directory is used as-is, never built: a missing
+      // server/index.js is a usage error, like the other bad arguments.
+      if (!existsSync(join(value, "server", "index.js"))) {
+        failUsage(`--artifact-dir ${value} has no server/index.js`);
       }
       options.artifactDir = value;
       build = false;
@@ -316,44 +323,6 @@ export function parseEnvFile(text: string): Map<string, string> {
   return values;
 }
 
-export function manifestEnvKeys(rootDir: string): string[] {
-  const path = join(rootDir, "apps/server/edger/manifest.yaml");
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    throw new Error(`cannot read ${path}`);
-  }
-  const manifest = Bun.YAML.parse(text) as { env?: Record<string, unknown> };
-  if (!manifest.env || typeof manifest.env !== "object") {
-    throw new Error("manifest template is missing env");
-  }
-  return Object.keys(manifest.env);
-}
-
-/**
- * The names of the manifest's top-level `secrets:` block (EDG-38 §3):
- * their values come from the EdgeR vault, so the env file may not carry
- * them. An absent or empty block means none (rc.23 accepts and ignores
- * the block); a malformed one is refused, because a name EdgeR injects
- * from the vault is as capable as an env value.
- */
-export function manifestSecretNames(rootDir: string): string[] {
-  const path = join(rootDir, "apps/server/edger/manifest.yaml");
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    throw new Error(`cannot read ${path}`);
-  }
-  const manifest = Bun.YAML.parse(text) as { secrets?: unknown };
-  if (manifest.secrets === undefined || manifest.secrets === null) return [];
-  if (!Array.isArray(manifest.secrets) || manifest.secrets.some((name) => typeof name !== "string" || name === "")) {
-    throw new Error("manifest secrets must be a list of names");
-  }
-  return manifest.secrets;
-}
-
 export function loadWranglerEnv(rootDir: string, envName: EdgerEnvName): WranglerEnv {
   const path = join(rootDir, "apps/server/wrangler.jsonc");
   let text: string;
@@ -377,234 +346,15 @@ export function loadWranglerEnv(rootDir: string, envName: EdgerEnvName): Wrangle
   return { required: [...(node.secrets?.required ?? [])], vars };
 }
 
-/**
- * The env file must declare its own identity: `DEPLOYMENT_ENV` equal to
- * `--env`. The declared value is metadata only — the final
- * `DEPLOYMENT_ENV` is still `--env` (which is also a wrangler var, so the
- * env file never shadows it). The other keys keep the usual checks:
- * known to the manifest and not present in the wrangler vars.
- */
-export function assembleEnv(options: {
-  envFileEntries: ReadonlyMap<string, string>;
-  envName: EdgerEnvName;
-  manifestKeys: readonly string[];
-  wrangler: WranglerEnv;
-}): Map<string, string> {
-  const { envFileEntries, envName, manifestKeys, wrangler } = options;
-  const declared = envFileEntries.get("DEPLOYMENT_ENV");
-  if (declared === undefined) {
-    throw new Error(`env file must declare DEPLOYMENT_ENV=${envName}`);
-  }
-  if (declared !== envName) {
-    throw new Error("DEPLOYMENT_ENV in env file does not match --env");
-  }
-  for (const [key] of envFileEntries) {
-    if (key === "DEPLOYMENT_ENV") continue; // identity: checked above
-    if (!manifestKeys.includes(key)) {
-      throw new Error(`unknown key in env file: ${key}`);
-    }
-    if (wrangler.vars[key] !== undefined) {
-      throw new Error(`${key} comes from wrangler.jsonc vars; remove it from the env file`);
-    }
-  }
-  const final = new Map<string, string>(Object.entries(wrangler.vars));
-  for (const [key, value] of envFileEntries) final.set(key, value);
-  final.set("DEPLOYMENT_ENV", envName);
-  return final;
-}
-
-/**
- * The CloudEnv validation first (its messages already carry only names),
- * then the required set: the database plus the environment's
- * `secrets.required` from `wrangler.jsonc`.
- */
-export function validateFinalEnv(
-  final: ReadonlyMap<string, string>,
-  required: readonly string[],
-): void {
-  edgerCloudEnv((name) => final.get(name));
-  const missing = required.filter((name) => (final.get(name) ?? "").trim() === "");
-  if (missing.length > 0) {
-    throw new Error(`missing required env: ${missing.join(", ")}`);
-  }
-}
-
-/**
- * The `allowNet` entry for the database: the URL host plus the explicit
- * port, or 80 for `http`, or 443 for `https` and `libsql`.
- */
-export function databaseHostPort(databaseUrl: string): string {
-  let url: URL;
-  try {
-    url = new URL(databaseUrl);
-  } catch {
-    throw new Error("invalid DATABASE_URL");
-  }
-  if (url.hostname === "") throw new Error("invalid DATABASE_URL");
-  const port = url.port !== "" ? url.port : url.protocol === "http:" ? "80" : "443";
-  return `${url.hostname}:${port}`;
-}
-
-/**
- * Env keys holding https endpoint URLs the worker fetches. The database URL
- * has its own helper above; the remaining endpoint hosts are added to
- * `allowNet` at install time, never committed to the manifest.
- */
-export const ENDPOINT_ENV_KEYS = ["AI_BASE_URL", "S3_ENDPOINT"] as const;
-
-/**
- * The `allowNet` host:port of one endpoint URL, with 443 as the default port.
- * An error names the variable, never the URL, which may carry a credential.
- */
-export function endpointHostPort(key: string, url: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`invalid ${key}`);
-  }
-  if (parsed.protocol !== "https:") throw new Error(`${key} must be https`);
-  if (parsed.hostname === "") throw new Error(`invalid ${key}`);
-  const port = parsed.port !== "" ? parsed.port : "443";
-  return `${parsed.hostname}:${port}`;
-}
-
-/**
- * Deduplicated `allowNet` entries for the endpoint URLs present in the
- * installed env. An absent or blank value adds nothing.
- */
-export function endpointHostPorts(env: ReadonlyMap<string, string>): string[] {
-  const hosts: string[] = [];
-  for (const key of ENDPOINT_ENV_KEYS) {
-    const raw = env.get(key);
-    if (raw === undefined || raw.trim() === "") continue;
-    const hostPort = endpointHostPort(key, raw);
-    if (!hosts.includes(hostPort)) hosts.push(hostPort);
-  }
-  return hosts;
-}
-
-/**
- * Fills the manifest copy: `name`, `version`, `hosts`, every `env` key
- * (absent values stay `""`) and the database and endpoint hosts appended to
- * `allowNet`.
- * The `secrets` block is carried through, names only: its values come from
- * the EdgeR vault (EDG-38 §3), never from the installer (checked by
- * `fillManifest > keeps the secrets block names-only and never fills it, even
- * with a secret in the env map`). Comments are lost in the installed copy,
- * by design.
- */
-export function fillManifest(
-  templateText: string,
-  options: {
-    databaseUrl: string;
-    env: ReadonlyMap<string, string>;
-    hosts: readonly string[];
-    name: string;
-    version: string;
-  },
-): string {
-  const manifest = Bun.YAML.parse(templateText) as {
-    allowNet?: string[];
-    env?: Record<string, string>;
-    hosts?: string[];
-    name?: string;
-    version?: string;
-  };
-  if (!manifest.env || typeof manifest.env !== "object") {
-    throw new Error("manifest template is missing env");
-  }
-  manifest.name = options.name;
-  manifest.version = options.version;
-  manifest.hosts = [...options.hosts];
-  for (const key of Object.keys(manifest.env)) {
-    manifest.env[key] = options.env.get(key) ?? "";
-  }
-  const allowNet = [...(manifest.allowNet ?? [])];
-  for (const hostPort of [databaseHostPort(options.databaseUrl), ...endpointHostPorts(options.env)]) {
-    if (!allowNet.includes(hostPort)) allowNet.push(hostPort);
-  }
-  manifest.allowNet = allowNet;
-  return Bun.YAML.stringify(manifest);
-}
-
-function assertMode(path: string, expected: number): void {
-  const mode = statSync(path).mode & 0o777;
-  if (mode !== expected) {
-    throw new Error(`temporary directory mode is ${mode.toString(8)}, expected ${expected.toString(8)}`);
-  }
-}
-
-function writePrivateFile(path: string, contents: string): void {
-  rmSync(path, { force: true });
-  writeFileSync(path, contents, { mode: 0o600, flag: "wx" });
-  chmodSync(path, 0o600);
-  assertMode(path, 0o600);
-}
-
-function zipDirectory(workerDir: string, zipPath: string): void {
-  const zip = spawnSync("zip", ["-r", "-X", zipPath, ".", "-x", "*.DS_Store"], {
-    cwd: workerDir,
-    encoding: "utf8",
-    stdio: "pipe",
-  });
-  if (zip.error) throw new Error(`zip failed: ${zip.error.message}`);
-  if (zip.status !== 0) throw new Error(`zip failed: ${zip.stderr.trim()}`);
-  const size = statSync(zipPath).size;
-  if (size >= ZIP_CAP) throw new Error(`zip is ${size} bytes; cap is ${ZIP_CAP}`);
-}
-
-export function createInstallPackage(options: {
-  artifactDir: string;
-  databaseUrl: string;
-  env: ReadonlyMap<string, string>;
-  hosts: readonly string[];
-  name: string;
-  tempParent?: string;
-  version: string;
-}): InstallPackage {
-  const previousUmask = process.umask(0o077);
-  let parent = "";
-  try {
-    parent = mkdtempSync(join(options.tempParent ?? tmpdir(), "pinar-edger-install-"));
-  } finally {
-    process.umask(previousUmask);
-  }
-  try {
-    chmodSync(parent, 0o700);
-    assertMode(parent, 0o700);
-    const workerDir = join(parent, "worker");
-    cpSync(options.artifactDir, workerDir, { recursive: true });
-    const manifestPath = join(workerDir, "manifest.yaml");
-    if (!existsSync(manifestPath)) {
-      throw new Error("manifest template is missing");
-    }
-    const filled = fillManifest(readFileSync(manifestPath, "utf8"), {
-      databaseUrl: options.databaseUrl,
-      env: options.env,
-      hosts: options.hosts,
-      name: options.name,
-      version: options.version,
-    });
-    writePrivateFile(manifestPath, filled);
-    const zipPath = join(parent, "pinar-edger.zip");
-    zipDirectory(workerDir, zipPath);
-    return { manifestPath, name: options.name, parent, version: options.version, zipPath };
-  } catch (error) {
-    rmSync(parent, { recursive: true, force: true });
-    throw error;
-  }
-}
-
 function runBuild(serverDir: string): void {
-  const built = spawnSync(process.execPath, ["run", "build:edger"], {
+  const built = spawnSync(process.execPath, ["run", "build"], {
     cwd: serverDir,
     stdio: "inherit",
   });
   if (built.error) {
-    throw new Error(`bun run build:edger failed: ${built.error.message}`);
+    throw new Error(`bun run build failed: ${built.error.message}`);
   }
-  if (built.status !== 0) throw new Error("bun run build:edger failed");
+  if (built.status !== 0) throw new Error("bun run build failed");
 }
 
 function readRootVersion(rootDir: string): string {
@@ -665,7 +415,7 @@ interface HttpResult {
   status: number;
 }
 
-async function postInstall(
+async function postZip(
   url: string,
   apiKey: string,
   zipPath: string,
@@ -763,8 +513,10 @@ export async function runEdgerInstall(
     return 1;
   }
 
-  const artifactDir =
-    options.artifactDir ?? args.artifactDir ?? join(rootDir, "apps/server/dist/edger");
+  const artifactDir = args.artifactDir ?? options.artifactDir;
+  const serverDir = artifactDir !== undefined ? join(artifactDir, "server") : join(rootDir, "apps/server/dist/server");
+  const clientDir = artifactDir !== undefined ? join(artifactDir, "client") : join(rootDir, "apps/server/dist/client");
+  const migrationsDir = artifactDir !== undefined ? join(artifactDir, "migrations") : join(rootDir, "apps/server/migrations");
 
   const worker = WORKERS[args.env];
   try {
@@ -799,36 +551,56 @@ export async function runEdgerInstall(
         .map(([, value]) => value),
     ];
     const wrangler = loadWranglerEnv(rootDir, args.env);
-    const finalEnv = assembleEnv({
-      envFileEntries,
-      envName: args.env,
-      manifestKeys: manifestEnvKeys(rootDir),
-      wrangler,
-    });
-    validateFinalEnv(finalEnv, ["DATABASE_URL", ...wrangler.required]);
+    const vars = assembleWorkersVars(args.env, wrangler.vars, envFileEntries);
+    if (args.env === "production") assertProductionRequiredVars(vars);
     const version = args.version ?? readRootVersion(rootDir);
 
     if (args.build) runBuild(join(rootDir, "apps/server"));
-    if (!existsSync(join(artifactDir, "manifest.yaml"))) {
-      throw new Error("dist/edger is missing; run bun run build:edger");
+    if (!existsSync(join(serverDir, "index.js"))) {
+      throw new Error("dist/server/index.js is missing; run bun run build");
+    }
+    if (!existsSync(clientDir)) {
+      throw new Error("dist/client is missing; run bun run build");
+    }
+    if (!existsSync(migrationsDir)) {
+      throw new Error("migrations directory is missing");
     }
 
     let pkg: InstallPackage | undefined;
     let stopWatching: (() => void) | undefined;
     try {
-      pkg = createInstallPackage({
-        artifactDir,
-        databaseUrl: finalEnv.get("DATABASE_URL") ?? "",
-        env: finalEnv,
-        hosts: worker.hosts,
-        name: worker.name,
-        tempParent: options.tempParent,
+      const { compatibilityDate, compatibilityFlags } = readCompatibility(serverDir);
+      const created = createWorkersPackage({
+        env: args.env,
         version,
+        serverDir,
+        clientDir,
+        migrationsDir,
+        vars,
+        compatibilityDate,
+        compatibilityFlags,
+        tempParent: options.tempParent,
       });
+      pkg = {
+        manifestPath: created.manifestPath,
+        name: created.name,
+        parent: created.parent,
+        version: created.version,
+        zipPath: created.zipPath,
+      };
       stopWatching = watchTempForSignals(pkg.parent);
+      const inspected = await postZip(
+        adminEndpoint(args.url, "/api/admin/workers/inspect"),
+        apiKey,
+        pkg.zipPath,
+        fetchImpl,
+      );
+      if (inspected.status !== 200) {
+        throw httpFailure("inspect", inspected.status, inspected.body);
+      }
       const installUrl = new URL(adminEndpoint(args.url, "/api/admin/workers/install"));
       installUrl.searchParams.set("staged", "true");
-      const installed = await postInstall(installUrl.href, apiKey, pkg.zipPath, fetchImpl);
+      const installed = await postZip(installUrl.href, apiKey, pkg.zipPath, fetchImpl);
       if (installed.status < 200 || installed.status >= 300) {
         throw httpFailure("install", installed.status, installed.body);
       }

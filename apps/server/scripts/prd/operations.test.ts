@@ -2,29 +2,22 @@
  * Offline tests for apps/server/scripts/prd/operations.ts.
  *
  * Every effect is injected (session, runner, withFiles, fetch, release check,
- * libSQL client/migrate). No real SSH, WSL, OpenBao, EdgeR, database, server
+ * No real SSH, WSL, OpenBao, EdgeR, database, server
  * port or package install happens here.
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
-  appendFileSync,
   chmodSync,
-  copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
-  renameSync,
   rmSync,
-  symlinkSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 import {
@@ -32,8 +25,6 @@ import {
   type HttpFetcher,
   type InstallFiles,
   type InstallSecrets,
-  type MigrateLibsqlOptions,
-  type MigrateLibsqlResult,
   type OperationDependencies,
   type PrdArgs,
   type ProcessResult,
@@ -42,8 +33,7 @@ import {
   type ProductionSession,
   type VaultGroup,
 } from "./contracts";
-import type { Client, Config } from "@libsql/client";
-import { checkReleaseCheckout, executeOperation, hardenedGitExecutor, wslReceiverShArgs } from "./operations";
+import { executeOperation, wslReceiverShArgs } from "./operations";
 import { validateInstallMaterial } from "./private-files";
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -53,14 +43,9 @@ const INVOKE_PREFIX = `${EDGER_URL}/api/admin/workers/pinar/invoke`;
 
 const CONFIG: ProductionConfig = {
   nodeHost: "fixture@node.example",
-  sqldNodeHost: "fixture@node.example",
   baoAddress: "https://bao.example",
   tokenFile: "/etc/fixture/openbao-token",
   baoPort: 18200,
-  sqldPort: 18433,
-  sqldNamespace: "edger",
-  sqldService: "pinar-prd",
-  sqldHost: "pinar-prd.localhost",
 };
 
 const MANIFEST = [
@@ -83,23 +68,28 @@ const WRANGLER = JSON.stringify({
   env: {
     production: {
       secrets: { required: ["AUTH_PEPPER"] },
-      vars: { DEPLOYMENT_ENV: "production", PRICING_YEARLY_USD_CENTS: "2900", WRANGLER_OWNED: "2900" },
+      vars: { DEPLOYMENT_ENV: "production", CLOUD_TRIAL_ENABLED: "true", PRICING_YEARLY_USD_CENTS: "2900", WRANGLER_OWNED: "2900" },
+    },
+    staging: {
+      secrets: { required: ["AUTH_PEPPER"] },
+      vars: { DEPLOYMENT_ENV: "staging", CLOUD_TRIAL_ENABLED: "true", PRICING_YEARLY_USD_CENTS: "2900", WRANGLER_OWNED: "2900" },
     },
   },
 });
 
 /** The vault material the fixtures feed through the injected session. */
 const GROUPS: Record<string, Record<string, unknown>> = {
-  database: { DATABASE_URL: "libsql://fixture.db", DATABASE_AUTH_TOKEN: "db-token-000" },
+  database: {},
   auth: { AUTH_PEPPER: "pepper-000" },
-  app: { CLOUD_TRIAL_ENABLED: "true", NOT_IN_MANIFEST: "skip-me" },
+  app: { CLOUD_TRIAL_ENABLED: "true" },
   ai: { AI_MODEL: "model-x" },
   "ai-config": {},
   "ai-gateway": {},
-  storage: { S3_BUCKET: "bucket-x" },
-  email: {},
+  storage: { S3_BUCKET: "bucket-x", S3_ENDPOINT: "https://s3.example.test", S3_REGION: "auto" },
+  email: { CLOUDFLARE_ACCOUNT_ID: "account-x" },
   billing: {},
-  edger: { EDGER_API_KEY: API_KEY, EDGER_URL: EDGER_URL },
+  "edger-workerd": { EDGER_API_KEY: API_KEY, EDGER_URL: EDGER_URL },
+  "edger-workerd-stg": { EDGER_API_KEY: "staging-key-000", EDGER_URL: EDGER_URL },
 };
 
 interface FetchRecord {
@@ -115,12 +105,9 @@ interface World {
   specs: ProcessSpec[];
   fetches: FetchRecord[];
   kvCalls: VaultGroup[];
-  openSessionCalls: boolean[];
+  openSessionCalls: number[];
   releaseChecks: Array<{ checkout: string; version: string }>;
   withFilesCalls: Array<{ material: InstallSecrets; files: InstallFiles }>;
-  clientConfigs: Config[];
-  migrateCalls: Array<{ client: unknown; dir: string; options?: MigrateLibsqlOptions }>;
-  clientClosed: boolean;
   closed: number;
 }
 
@@ -134,9 +121,6 @@ function freshWorld(): World {
     openSessionCalls: [],
     releaseChecks: [],
     withFilesCalls: [],
-    clientConfigs: [],
-    migrateCalls: [],
-    clientClosed: false,
     closed: 0,
   };
 }
@@ -172,10 +156,10 @@ interface DepsOptions {
   runnerRun?: (spec: ProcessSpec) => ProcessResult | Promise<ProcessResult>;
   fetcher?: HttpFetcher;
   checkRelease?: (checkout: string, version: string) => Promise<string>;
-  withSqld?: boolean;
   wslDistro?: string;
-  createClient?: OperationDependencies["createClient"];
-  migrate?: OperationDependencies["migrate"];
+  signal?: AbortSignal;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }
 
 function makeDeps(world: World, opts: DepsOptions = {}): OperationDependencies {
@@ -192,11 +176,10 @@ function makeDeps(world: World, opts: DepsOptions = {}): OperationDependencies {
       world.closed += 1;
     },
   };
-  if (opts.withSqld) session.sqld = { url: "http://pinar-prd.localhost:18433", fetcher: fetch };
   const deps: OperationDependencies = {
-    openSession: async (sqld) => {
+    openSession: async () => {
       world.order.push("session");
-      world.openSessionCalls.push(sqld);
+      world.openSessionCalls.push(1);
       return session;
     },
     runner: {
@@ -226,8 +209,9 @@ function makeDeps(world: World, opts: DepsOptions = {}): OperationDependencies {
       }),
   };
   if (opts.fetcher) deps.fetcher = opts.fetcher;
-  if (opts.createClient) deps.createClient = opts.createClient;
-  if (opts.migrate) deps.migrate = opts.migrate;
+  if (opts.signal) deps.signal = opts.signal;
+  if (opts.sleep) deps.sleep = opts.sleep;
+  if (opts.now) deps.now = opts.now;
   return deps;
 }
 
@@ -257,17 +241,23 @@ function makeFetcher(
 function installArgs(extra: Partial<PrdArgs> = {}): PrdArgs {
   return {
     command: "install",
+    env: "production",
     version: "1.2.3",
     checkout: "/fixture/checkout",
     dryRun: false,
     noBuild: false,
     cronGuard: false,
+    stagingChecked: false,
     ...extra,
   };
 }
 
 function smokeArgs(extra: Partial<PrdArgs> = {}): PrdArgs {
-  return { command: "smoke", version: "1.2.3", dryRun: false, noBuild: false, cronGuard: false, ...extra };
+  return { command: "smoke", env: "production", expect: "1.2.3", dryRun: false, noBuild: false, cronGuard: false, stagingChecked: false, ...extra };
+}
+
+function promoteArgs(extra: Partial<PrdArgs> = {}): PrdArgs {
+  return { command: "promote", env: "production", version: "1.2.3", dryRun: false, noBuild: false, cronGuard: false, stagingChecked: true, ...extra };
 }
 
 function healthBody(version: string, overrides: Record<string, unknown> = {}): string {
@@ -355,18 +345,10 @@ describe("dry-run", () => {
     assert.ok(world.logs.some((line) => line.includes("1.2.3")));
   });
 
-  test("smoke, promote and migrate dry-runs: zero effects, exit 0", async () => {
+  test("smoke and promote dry-runs: zero effects, exit 0", async () => {
     for (const args of [
       smokeArgs({ dryRun: true }),
-      { command: "promote", version: "1.2.3", dryRun: true, noBuild: false, cronGuard: false } as PrdArgs,
-      {
-        command: "migrate",
-        version: "1.2.3",
-        checkout: "/fixture/checkout",
-        dryRun: true,
-        noBuild: false,
-        cronGuard: false,
-      } as PrdArgs,
+      promoteArgs({ dryRun: true }),
     ]) {
       const world = freshWorld();
       const deps = makeDeps(world);
@@ -391,7 +373,7 @@ describe("dry-run", () => {
   test("dry-run rejects a bad version before any effect", async () => {
     const world = freshWorld();
     const deps = makeDeps(world);
-    const code = await executeOperation(smokeArgs({ version: "not-a-semver", dryRun: true }), deps);
+    const code = await executeOperation(smokeArgs({ expect: "not-a-semver", dryRun: true }), deps);
     assert.equal(code, 2);
     assert.equal(world.fetches.length, 0);
   });
@@ -408,7 +390,7 @@ describe("install (POSIX)", () => {
     assert.equal(code, 0);
     assert.deepEqual(world.order, ["release", "session", "files", "child"]);
     assert.deepEqual(world.releaseChecks, [{ checkout, version: "1.2.3" }]);
-    assert.deepEqual(world.openSessionCalls, [false]);
+    assert.deepEqual(world.openSessionCalls, [1]);
     assert.equal(world.closed, 1);
     const spec = world.specs[0];
     // The staged installer runs with the exact Bun runtime already in use
@@ -435,22 +417,19 @@ describe("install (POSIX)", () => {
     assert.ok(spec.timeoutMs > 0);
     const { material } = world.withFilesCalls[0];
     assert.equal(material.env.DEPLOYMENT_ENV, "production");
-    assert.equal(material.env.DATABASE_URL, "libsql://fixture.db");
-    assert.equal(material.env.DATABASE_AUTH_TOKEN, "db-token-000");
-    assert.equal(material.env.AUTH_PEPPER, "pepper-000");
+    assert.equal(material.env.DATABASE_URL, undefined, "no database variable in the Workers path");
+    assert.equal(material.env.AUTH_PEPPER, undefined, "secrets stay in the EdgeR vault, out of the env file");
     assert.equal(material.env.AI_MODEL, "model-x");
     assert.equal(material.env.S3_BUCKET, "bucket-x");
-    assert.equal(material.env.CLOUD_TRIAL_ENABLED, undefined, "not declared in the manifest");
-    assert.equal(material.env.NOT_IN_MANIFEST, undefined, "not declared in the manifest");
+    assert.equal(material.env.CLOUD_TRIAL_ENABLED, undefined, "wrangler vars win and are omitted");
     assert.equal(material.env.PRICING_YEARLY_USD_CENTS, undefined, "wrangler vars win and are omitted");
     assert.equal(material.apiKey, API_KEY);
-    assert.deepEqual(new Set(world.kvCalls), new Set<VaultGroup>([...ENV_GROUPS, "edger"]));
+    assert.deepEqual(new Set(world.kvCalls), new Set<VaultGroup>([...ENV_GROUPS, "edger-workerd"]));
     const all = world.logs.join("\n");
     assert.ok(all.includes("1.2.3"));
     assert.ok(!all.includes("SENTINEL-CHILD"), "child stdout/stderr must never be logged");
     assert.ok(!all.includes(API_KEY));
-    assert.ok(!all.includes("db-token-000"));
-    assert.ok(!all.includes("pepper-000"));
+    assert.ok(!all.includes("pepper-000"), "secret values never reach the logs");
   });
 
   test("--no-build adds the flag to the staged installer args only", async () => {
@@ -532,7 +511,7 @@ describe("install (POSIX)", () => {
     const groups = structuredClone(GROUPS);
     groups.app.NOT_IN_MANIFEST = 42; // unused metadata, non-string: ignored
     groups.billing.PRICING_YEARLY_USD_CENTS = { a: 1 }; // wrangler-owned, non-string: ignored
-    groups.billing.WRANGLER_OWNED = ["list"]; // manifest-declared AND wrangler-owned: ignored
+    groups.billing.WRANGLER_OWNED = ["list"]; // wrangler-owned: ignored
     const deps = makeDeps(world, { groups });
     const code = await executeOperation(installArgs({ checkout: fixtureCheckout() }), deps);
     assert.equal(code, 0, JSON.stringify(world.logs));
@@ -540,7 +519,7 @@ describe("install (POSIX)", () => {
     const env = world.withFilesCalls[0].material.env;
     assert.equal(env.WRANGLER_OWNED, undefined, "wrangler vars win and stay out of the file");
     assert.equal(env.NOT_IN_MANIFEST, undefined);
-    assert.equal(env.DATABASE_URL, "libsql://fixture.db", "selected values still flow");
+    assert.equal(env.AI_MODEL, "model-x", "selected values still flow");
   });
 
   test("DEPLOYMENT_ENV from a group collides with the mandatory identity", async () => {
@@ -557,7 +536,7 @@ describe("install (POSIX)", () => {
     const checkout = fixtureCheckout();
     const world = freshWorld();
     const synthetic: InstallFiles = { envFile: "/private/synthetic/env", apiKeyFile: "/private/synthetic/key" };
-    const deps = makeDeps(world, { groups: { ...GROUPS, email: { OPS_ALERT_EMAIL: "" } } });
+    const deps = makeDeps(world, { groups: { ...GROUPS, email: { CLOUDFLARE_ACCOUNT_ID: "account-x", OPS_ALERT_EMAIL: "" } } });
     // The injected withFiles runs the REAL pure validator (private-files)
     // and only then hands the synthetic paths to the callback: no secret
     // file is created (this host may be Windows), yet the exact private
@@ -583,7 +562,7 @@ describe("install (POSIX)", () => {
     for (const edger of [{ EDGER_URL: EDGER_URL }, { EDGER_API_KEY: API_KEY }, { EDGER_API_KEY: "", EDGER_URL: EDGER_URL }]) {
       const world = freshWorld();
       const groups = structuredClone(GROUPS);
-      groups.edger = edger;
+      groups["edger-workerd"] = edger;
       const deps = makeDeps(world, { groups });
       const code = await executeOperation(installArgs({ checkout: fixtureCheckout() }), deps);
       assert.equal(code, 1);
@@ -627,6 +606,42 @@ describe("install (POSIX)", () => {
     assert.equal(world.specs.length, 0);
     assert.ok(!world.logs.join(" ").includes("HEAD is not on"), "raw gate error must not be echoed");
   });
+
+  test("staging install reads only the staging key group", async () => {
+    const checkout = fixtureCheckout();
+    const world = freshWorld();
+    const deps = makeDeps(world);
+    const code = await executeOperation(installArgs({ checkout, env: "staging" }), deps);
+    assert.equal(code, 0, JSON.stringify(world.logs));
+    assert.deepEqual(world.kvCalls, ["edger-workerd-stg"]);
+    assert.equal(world.specs[0].args[world.specs[0].args.indexOf("--env") + 1], "staging");
+    assert.deepEqual(world.withFilesCalls[0].material.env, { DEPLOYMENT_ENV: "staging" });
+    assert.equal(world.withFilesCalls[0].material.apiKey, "staging-key-000");
+  });
+
+  test("production install without a required var fails before the child, naming the var", async () => {
+    const world = freshWorld();
+    const groups = structuredClone(GROUPS);
+    delete groups.storage.S3_ENDPOINT;
+    const deps = makeDeps(world, { groups });
+    const code = await executeOperation(installArgs({ checkout: fixtureCheckout() }), deps);
+    assert.equal(code, 1);
+    assert.equal(world.specs.length, 0);
+    assert.equal(world.withFilesCalls.length, 0);
+    assert.ok(world.logs.join(" ").includes("S3_ENDPOINT"));
+  });
+
+  test("AI and admin keys in the vault stay out of the env file", async () => {
+    const world = freshWorld();
+    const groups = structuredClone(GROUPS);
+    groups.ai = { ...groups.ai, AI_API_KEY: "ai-key-000", ADMIN_API_KEY: "admin-key-000" };
+    const deps = makeDeps(world, { groups });
+    const code = await executeOperation(installArgs({ checkout: fixtureCheckout() }), deps);
+    assert.equal(code, 0, JSON.stringify(world.logs));
+    assert.equal(world.withFilesCalls[0].material.env.AI_API_KEY, undefined);
+    assert.equal(world.withFilesCalls[0].material.env.ADMIN_API_KEY, undefined);
+  });
+
 });
 
 describe("install (Windows/WSL)", () => {
@@ -707,8 +722,9 @@ describe("install (Windows/WSL)", () => {
     assert.equal(payload.edgerUrl, EDGER_URL);
     assert.equal(payload.noBuild, false);
     assert.equal(payload.apiKey, API_KEY);
+    assert.equal(payload.envName, "production");
     assert.equal((payload.env as Record<string, unknown>).DEPLOYMENT_ENV, "production");
-    assert.equal((payload.env as Record<string, unknown>).DATABASE_URL, "libsql://fixture.db");
+    assert.equal((payload.env as Record<string, unknown>).DATABASE_URL, undefined);
     const argv = [...conv.args, ...run.args];
     for (const arg of argv) {
       assert.ok(!arg.includes(API_KEY), "api key in WSL argv");
@@ -717,6 +733,18 @@ describe("install (Windows/WSL)", () => {
     assert.equal(world.withFilesCalls.length, 0, "no native private secret files on Windows");
     assert.ok(!world.logs.join(" ").includes("SENTINEL-WSL"));
     assert.equal(world.closed, 1);
+  });
+
+  test("a staging install keeps its environment on the way to WSL", async () => {
+    const world = freshWorld();
+    const code = await executeOperation(
+      installArgs({ checkout: fixtureCheckout(), wslCheckout: WSL, env: "staging" }),
+      wslDeps(world),
+    );
+    assert.equal(code, 0, JSON.stringify(world.logs));
+    const payload = JSON.parse(world.specs[1].stdin as string) as { envName: string; env: Record<string, string> };
+    assert.equal(payload.envName, "staging");
+    assert.deepEqual(payload.env, { DEPLOYMENT_ENV: "staging" });
   });
 
   test("session.config.wslDistro with spaces stays one native argv element on both wsl.exe invocations", async () => {
@@ -928,7 +956,7 @@ describe("smoke", () => {
     );
     for (const f of world.fetches) {
       assert.equal(f.headers["x-edger-control-authorization"], `Bearer ${API_KEY}`);
-      assert.equal(f.headers["x-edger-worker-version"], "1.2.3");
+      assert.equal(f.headers["x-edger-worker-version"], undefined, "smoke always tests the live version");
     }
     assert.ok(
       world.fetches.every((f) => f.headers["cf-ipcountry"] === undefined),
@@ -942,7 +970,7 @@ describe("smoke", () => {
     const world = freshWorld();
     const overrides = { "/api/health": { status: 200, body: healthBody("9.9.9") } };
     const deps = makeDeps(world, { fetcher: smokeFetcher(world, overrides) });
-    const code = await executeOperation(smokeArgs({ version: undefined }), deps);
+    const code = await executeOperation(smokeArgs({ expect: undefined }), deps);
     assert.equal(code, 0);
     assert.equal(world.fetches.length, 4);
     assert.ok(!world.fetches.some((f) => f.url.includes("/releases/")));
@@ -954,7 +982,7 @@ describe("smoke", () => {
       const world = freshWorld();
       const overrides = { "/api/health": { status: 200, body: healthBody(version) } };
       const deps = makeDeps(world, { fetcher: smokeFetcher(world, overrides) });
-      const code = await executeOperation(smokeArgs({ version }), deps);
+      const code = await executeOperation(smokeArgs({ expect: version }), deps);
       assert.equal(code, 0);
       assert.ok(!world.fetches.some((f) => f.url.includes("/releases/")));
     }
@@ -982,7 +1010,7 @@ describe("smoke", () => {
   test("active smoke rejects a non-semver health version with a controlled message", async () => {
     const world = freshWorld();
     const deps = makeDeps(world, { fetcher: smokeFetcher(world, { "/api/health": { status: 200, body: healthBody("not-a-semver") } }) });
-    const code = await executeOperation(smokeArgs({ version: undefined }), deps);
+    const code = await executeOperation(smokeArgs({ expect: undefined }), deps);
     assert.equal(code, 1);
     assert.ok(world.logs.join("\n").includes("not a semver"), "controlled failure text");
     assert.ok(!world.logs.join("\n").includes("not-a-semver"), "no version echo");
@@ -1151,962 +1179,435 @@ describe("smoke", () => {
     assert.ok(!all.includes(JSON.stringify({ s: S })), "JSON sentinel leaked");
     assert.ok(!all.includes(encodeURIComponent(S)), "URI sentinel leaked");
   });
+
+  test("staging smoke uses the staging worker, key group and health flags", async () => {
+    const world = freshWorld();
+    const fetcher = makeFetcher(world, (record) => {
+      if (!record.url.includes("/api/admin/workers/pinar-stg/invoke")) {
+        return new Response("", { status: 404 });
+      }
+      const suffix = record.url.slice(record.url.indexOf("/invoke") + "/invoke".length);
+      if (suffix === "/api/health") {
+        return new Response(healthBody("1.2.3", { hasEmail: false, hasAi: false, hasAssistant: false }), { status: 200 });
+      }
+      if (suffix === "/pricing") return new Response("<html></html>", { status: 200 });
+      if (suffix === "/api/pricing") return new Response(publicPricingBody(), { status: 200 });
+      if (suffix === "/releases/v1.2.3") return new Response("<html></html>", { status: 200 });
+      if (suffix === "/api/agent-keys") return new Response("", { status: 401 });
+      return new Response("", { status: 404 });
+    });
+    const code = await executeOperation(smokeArgs({ env: "staging" }), makeDeps(world, { fetcher }));
+    assert.equal(code, 0, JSON.stringify(world.logs));
+    assert.deepEqual(world.kvCalls, ["edger-workerd-stg"]);
+    assert.ok(world.fetches.every((f) => f.url.includes("/api/admin/workers/pinar-stg/invoke")));
+  });
 });
 
 describe("promote", () => {
-  test("exactly one POST with Bearer auth and the version; 200 → 0", async () => {
+  /** Stateful fake: the live version moves with every promote POST. */
+  function promoteFetcher(
+    world: World,
+    options: {
+      previous?: string;
+      healthOverrides?: Record<string, unknown>;
+      promoteStatus?: number;
+      secondRead?: string;
+      workersStatus?: number;
+      /** What happens to each promote, in order; the rest answer 200. */
+      answers?: ("lost-after" | "lost-before" | "proxy-error-after")[];
+      /** The list of versions stops answering after this many reads. */
+      readsBeforeFailure?: number;
+    } = {},
+  ): HttpFetcher {
+    let current = options.previous ?? "1.2.2";
+    let reads = 0;
+    const answers = [...(options.answers ?? [])];
+    return makeFetcher(world, (record) => {
+      if (record.url === `${EDGER_URL}/api/admin/workers`) {
+        reads += 1;
+        if (reads > (options.readsBeforeFailure ?? Infinity)) throw new TypeError("connection reset RAW");
+        if (options.workersStatus !== undefined && options.workersStatus !== 200) {
+          return new Response("", { status: options.workersStatus });
+        }
+        const live = reads === 2 && options.secondRead !== undefined ? options.secondRead : current;
+        return new Response(JSON.stringify({ workers: [{ name: "pinar", defaultVersion: live }] }), { status: 200 });
+      }
+      if (record.url.includes("/promote?version=")) {
+        if (options.promoteStatus !== undefined && options.promoteStatus !== 200) {
+          return new Response('{"error":"denied: RAW","code":"BAD_STATE"}', { status: options.promoteStatus });
+        }
+        const answer = answers.shift();
+        if (answer === "lost-before") throw new TypeError("connection reset RAW");
+        current = record.url.split("version=")[1] ?? current;
+        if (answer === "lost-after") throw new TypeError("connection reset RAW");
+        return new Response("", { status: answer === "proxy-error-after" ? 502 : 200 });
+      }
+      const suffix = record.url.slice(INVOKE_PREFIX.length);
+      const routes: Record<string, { status: number; body: string }> = {
+        "/api/health": { status: 200, body: healthBody(current, options.healthOverrides ?? {}) },
+        "/pricing": { status: 200, body: "<html></html>" },
+        "/api/pricing": { status: 200, body: publicPricingBody() },
+        "/releases/v1.2.3": { status: 200, body: "<html></html>" },
+        "/api/agent-keys": { status: 401, body: "" },
+      };
+      const route = routes[suffix] ?? { status: 404, body: "" };
+      return new Response(route.body, { status: route.status });
+    });
+  }
+
+  test("reads the current version, promotes, and smokes the live version", async () => {
     const world = freshWorld();
-    const fetcher = makeFetcher(world, () => new Response("", { status: 200 }));
-    const deps = makeDeps(world, { fetcher });
-    const code = await executeOperation(
-      { command: "promote", version: "1.2.3", dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
+    const deps = makeDeps(world, { fetcher: promoteFetcher(world) });
+    const code = await executeOperation(promoteArgs(), deps);
     assert.equal(code, 0);
-    assert.equal(world.fetches.length, 1, "promote is one-shot: no retries");
-    const f = world.fetches[0];
-    assert.equal(f.method, "POST");
-    assert.equal(f.url, `${EDGER_URL}/api/admin/workers/pinar/promote?version=1.2.3`);
-    assert.equal(f.headers["authorization"], `Bearer ${API_KEY}`);
-    assert.equal(f.headers["content-type"], undefined, "no zip content-type on the bodyless POST");
-    assert.equal(world.closed, 1);
+    assert.equal(world.fetches[0].method, "GET");
+    assert.equal(world.fetches[0].url, `${EDGER_URL}/api/admin/workers`);
+    assert.equal(world.fetches[0].headers["authorization"], `Bearer ${API_KEY}`);
+    const promote = world.fetches[1];
+    assert.equal(promote.method, "POST");
+    assert.equal(promote.url, `${EDGER_URL}/api/admin/workers/pinar/promote?version=1.2.3`);
+    assert.equal(promote.headers["authorization"], `Bearer ${API_KEY}`);
+    assert.equal(promote.headers["content-type"], undefined);
+    // Smoke ran against the live version (health, pricing, release, keys).
+    assert.ok(world.fetches.some((f) => f.url === `${INVOKE_PREFIX}/api/health`));
+    assert.ok(world.logs.some((line) => line.includes("promoted 1.2.3 (production)")));
+    assert.equal(world.closed, 1, "one session for the promote and its smoke");
   });
 
-  test("a failed promote is one-shot and controlled: status only, no response.code echo", async () => {
-    const S = "PROMOTE9xRAW";
+  test("a smoke failure rolls back to the previous version and says migrations stay", async () => {
     const world = freshWorld();
-    const fetcher = makeFetcher(world, () =>
-      new Response(`{"error":"denied: ${S}","code":"BAD_STATE"}`, { status: 500 }),
-    );
-    const deps = makeDeps(world, { fetcher });
-    const code = await executeOperation(
-      { command: "promote", version: "1.2.3", dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
+    const deps = makeDeps(world, { fetcher: promoteFetcher(world, { healthOverrides: { hasDb: false } }) });
+    const code = await executeOperation(promoteArgs(), deps);
     assert.equal(code, 1);
-    assert.equal(world.fetches.length, 1, "one-shot: no retries");
-    const all = world.logs.join("\n");
-    assert.ok(!all.includes(S), "sentinel leaked");
-    assert.ok(!all.includes("denied"), "raw error field leaked");
-    assert.ok(!all.includes("BAD_STATE"), "response.code must never be printed");
-    assert.ok(all.includes("500"), "numeric status is controlled metadata");
+    const promotes = world.fetches.filter((f) => f.url.includes("/promote?version="));
+    assert.equal(promotes.length, 2);
+    assert.equal(promotes[1].url, `${EDGER_URL}/api/admin/workers/pinar/promote?version=1.2.2`);
+    assert.ok(world.logs.some((line) => line.includes("rolled back to 1.2.2")));
+    assert.ok(world.logs.some((line) => line.includes("migrations are not rolled back")));
+    assert.ok(world.logs.includes("health flag hasDb is not true"), "the operator sees why");
+    assert.equal(world.openSessionCalls.length, 1, "the smoke uses the session of the promote");
   });
 
-  test("a 403 body whose code is a credential sentinel leaks nothing", async () => {
+  const promoted = (world: World): string[] =>
+    world.fetches.flatMap((f) => f.url.split("/promote?version=")[1] ?? []);
+
+  for (const answer of ["lost-after", "proxy-error-after"] as const) {
+    test(`a promote with its answer lost is still checked (${answer})`, async () => {
+      const good = freshWorld();
+      assert.equal(await executeOperation(promoteArgs(), makeDeps(good, { fetcher: promoteFetcher(good, { answers: [answer] }) })), 0);
+      assert.deepEqual(promoted(good), ["1.2.3"]);
+      assert.ok(good.logs.some((line) => line.includes("the live version is 1.2.3")));
+      assert.ok(good.logs.includes("promoted 1.2.3 (production)"));
+
+      const bad = freshWorld();
+      const fetcher = promoteFetcher(bad, { answers: [answer], healthOverrides: { hasDb: false } });
+      assert.equal(await executeOperation(promoteArgs(), makeDeps(bad, { fetcher })), 1);
+      assert.deepEqual(promoted(bad), ["1.2.3", "1.2.2"], "the bad version is rolled back");
+      assert.ok(!bad.logs.join(" ").includes("RAW"));
+    });
+  }
+
+  test("a promote that never arrived says which version is live and changes nothing else", async () => {
     const world = freshWorld();
-    const fetcher = makeFetcher(world, () =>
-      new Response('{"code":"CREDENTIAL_SENTINEL_9X"}', { status: 403 }),
-    );
-    const deps = makeDeps(world, { fetcher });
-    const code = await executeOperation(
-      { command: "promote", version: "1.2.3", dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
+    const code = await executeOperation(promoteArgs(), makeDeps(world, { fetcher: promoteFetcher(world, { answers: ["lost-before"] }) }));
     assert.equal(code, 1);
+    assert.deepEqual(promoted(world), ["1.2.3"]);
+    assert.ok(world.logs.some((line) => line.includes("the live version is 1.2.2")));
+    assert.ok(!world.fetches.some((f) => f.url.endsWith("/api/health")));
+  });
+
+  test("a promote and a list that both go unanswered leave the live version unknown, and say so", async () => {
+    const world = freshWorld();
+    const fetcher = promoteFetcher(world, { answers: ["lost-after"], readsBeforeFailure: 1 });
+    assert.equal(await executeOperation(promoteArgs(), makeDeps(world, { fetcher })), 1);
+    assert.ok(world.logs.some((line) => line.includes("the live version is unknown")));
+    assert.ok(!world.logs.join(" ").includes("RAW"));
+  });
+
+  test("a rollback with its answer lost is confirmed by the list of versions", async () => {
+    for (const [answer, outcome] of [["lost-after", "rolled back to 1.2.2: health responded"], ["lost-before", "rollback to 1.2.2 failed"]] as const) {
+      const world = freshWorld();
+      const healthOverrides = { hasDb: false };
+      const fetcher = promoteFetcher(world, { answers: [undefined as never, answer], healthOverrides });
+      assert.equal(await executeOperation(promoteArgs(), makeDeps(world, { fetcher })), 1);
+      assert.ok(world.logs.some((line) => line.includes(outcome)), JSON.stringify(world.logs));
+      assert.ok(world.logs.includes("migrations are not rolled back"));
+    }
+  });
+
+  test("a version that was already live is not rolled back to itself", async () => {
+    const world = freshWorld();
+    const fetcher = promoteFetcher(world, { previous: "1.2.3", healthOverrides: { hasDb: false } });
+    assert.equal(await executeOperation(promoteArgs(), makeDeps(world, { fetcher })), 1);
+    assert.deepEqual(promoted(world), ["1.2.3"]);
+    assert.ok(world.logs.some((line) => line.includes("no previous version to roll back to")));
+  });
+
+  test("no previous version: a smoke failure says there is no rollback", async () => {
+    const world = freshWorld();
+    const fetcher = makeFetcher(world, (record) => {
+      if (record.url === `${EDGER_URL}/api/admin/workers`) {
+        return new Response(
+          JSON.stringify({ workers: [{ name: "pinar", version: "1.2.3", defaultVersion: null, staged: false, status: "live", namespace: "edger" }] }),
+          { status: 200 },
+        );
+      }
+      if (record.url.includes("/promote?version=")) return new Response("", { status: 200 });
+      const suffix = record.url.slice(INVOKE_PREFIX.length);
+      if (suffix === "/api/health") return new Response(healthBody("1.2.3", { hasDb: false }), { status: 200 });
+      if (suffix === "/pricing") return new Response("<html></html>", { status: 200 });
+      if (suffix === "/api/pricing") return new Response(publicPricingBody(), { status: 200 });
+      if (suffix === "/api/agent-keys") return new Response("", { status: 401 });
+      return new Response("", { status: 404 });
+    });
+    const deps = makeDeps(world, { fetcher });
+    const code = await executeOperation(promoteArgs(), deps);
+    assert.equal(code, 1);
+    assert.equal(world.fetches.filter((f) => f.url.includes("/promote?version=")).length, 1);
+    assert.ok(world.logs.some((line) => line.includes("no previous version to roll back to")));
+    assert.ok(world.logs.some((line) => line.includes("migrations are not rolled back")));
+  });
+
+  test("a live version that changed after the promote is not rolled back", async () => {
+    const world = freshWorld();
+    const deps = makeDeps(world, {
+      fetcher: promoteFetcher(world, { healthOverrides: { hasDb: false }, secondRead: "1.2.9" }),
+    });
+    const code = await executeOperation(promoteArgs(), deps);
+    assert.equal(code, 1);
+    assert.equal(world.fetches.filter((f) => f.url.includes("/promote?version=")).length, 1);
+    assert.ok(world.logs.some((line) => line.includes("live version changed")));
+  });
+
+  test("a failed promote is one-shot, status only, and runs no smoke", async () => {
+    const world = freshWorld();
+    const deps = makeDeps(world, { fetcher: promoteFetcher(world, { promoteStatus: 500 }) });
+    const code = await executeOperation(promoteArgs(), deps);
+    assert.equal(code, 1);
+    assert.deepEqual(promoted(world), ["1.2.3"], "one POST, never repeated");
+    assert.equal(world.fetches.length, 3, "the list is read before and after a server error");
+    assert.ok(!world.fetches.some((f) => f.url.includes("/invoke")));
     const all = world.logs.join("\n");
-    assert.ok(all.includes("403"), "numeric status is controlled metadata");
-    assert.ok(!all.includes("CREDENTIAL_SENTINEL_9X"), "the response code must never appear");
+    assert.ok(all.includes("500"));
+    assert.ok(!all.includes("denied"));
+    assert.ok(!all.includes("BAD_STATE"));
+  });
+
+  test("a current-version read failure stops before the promote", async () => {
+    const world = freshWorld();
+    const deps = makeDeps(world, { fetcher: promoteFetcher(world, { workersStatus: 503 }) });
+    const code = await executeOperation(promoteArgs(), deps);
+    assert.equal(code, 1);
+    assert.equal(world.fetches.length, 1);
+    assert.ok(world.logs.some((line) => line.includes("current version check failed: 503")));
+  });
+
+  test("production promote without --staging-checked is refused before any fetch", async () => {
+    const world = freshWorld();
+    const deps = makeDeps(world, { fetcher: promoteFetcher(world) });
+    const code = await executeOperation(promoteArgs({ stagingChecked: false }), deps);
+    assert.equal(code, 2);
+    assert.equal(world.fetches.length, 0);
+    assert.equal(world.openSessionCalls.length, 0);
   });
 
   test("promote requires --version (exit 2)", async () => {
     const world = freshWorld();
-    const deps = makeDeps(world, { fetcher: makeFetcher(world, () => new Response("", { status: 200 })) });
-    const code = await executeOperation(
-      { command: "promote", version: undefined, dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
+    const deps = makeDeps(world, { fetcher: promoteFetcher(world) });
+    const code = await executeOperation(promoteArgs({ version: undefined }), deps);
     assert.equal(code, 2);
     assert.equal(world.fetches.length, 0);
   });
-});
-
-describe("migrate", () => {
-  const CLIENT = {
-    execute: async () => ({ rows: [] }),
-    transaction: async () => {
-      throw new Error("the injected migrate helper owns SQL; the client must not execute it");
-    },
-    close: () => undefined,
-  } as unknown as Client;
-
-  function migrateDeps(world: World, overrides: DepsOptions = {}) {
-    return makeDeps(world, {
-      withSqld: true,
-      createClient: (config) => {
-        world.clientConfigs.push(config);
-        const client: Client = {
-          ...CLIENT,
-          close: () => {
-            world.clientClosed = true;
-          },
-        } as unknown as Client;
-        return client;
-      },
-      migrate: async (client, dir, options) => {
-        world.migrateCalls.push({ client, dir, options });
-        return { applied: ["0002_step.sql"], pending: [], alreadyApplied: ["0001_base.sql"] } as MigrateLibsqlResult;
-      },
-      ...overrides,
-    });
-  }
-
-  test("gate before session; sqld session; DATABASE_AUTH_TOKEN; Host-preserving client wiring", async () => {
-    const world = freshWorld();
-    const deps = migrateDeps(world);
-    const code = await executeOperation(
-      { command: "migrate", version: "1.2.3", checkout: "/fixture/checkout", dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
-    assert.equal(code, 0);
-    assert.deepEqual(world.openSessionCalls, [true]);
-    assert.equal(world.order[0], "release");
-    assert.equal(world.order[1], "session");
-    assert.equal(world.clientConfigs.length, 1);
-    assert.equal(world.clientConfigs[0].url, "http://pinar-prd.localhost:18433");
-    assert.equal(world.clientConfigs[0].authToken, "db-token-000");
-    assert.equal(world.migrateCalls.length, 1);
-    assert.equal(world.migrateCalls[0].dir, join("/fixture/checkout", "apps/server", "migrations"));
-    assert.equal(typeof world.migrateCalls[0].options?.log, "function");
-    assert.equal(world.closed, 1);
-    assert.ok(world.logs.join(" ").includes("1 applied"));
-  });
-
-  test("a custom --migrations-dir must resolve inside the checkout", async () => {
-    const checkout = fixtureCheckout();
-    const inside = join(checkout, "apps/server/migrations-alt");
-    mkdirSync(inside, { recursive: true });
-    const world = freshWorld();
-    const deps = migrateDeps(world);
-    const code = await executeOperation(
-      {
-        command: "migrate",
-        version: "1.2.3",
-        checkout,
-        migrationsDir: inside,
-        dryRun: false,
-        noBuild: false,
-        cronGuard: false,
-      },
-      deps,
-    );
-    assert.equal(code, 0);
-    assert.equal(world.migrateCalls[0].dir, realpathSync(inside));
-  });
-
-  test("a --migrations-dir outside the checkout is rejected before the session", async () => {
-    for (const dir of ["/elsewhere/migrations", "../escape", join(tmpdir(), "pinar-prd-escape")]) {
-      const world = freshWorld();
-      const deps = migrateDeps(world);
-      const code = await executeOperation(
-        {
-          command: "migrate",
-          version: "1.2.3",
-          checkout: "/fixture/checkout",
-          migrationsDir: dir,
-          dryRun: false,
-          noBuild: false,
-          cronGuard: false,
-        },
-        deps,
-      );
-      assert.equal(code, 2, dir);
-      assert.equal(world.openSessionCalls.length, 0, dir);
-    }
-  });
-
-  test("a relative --migrations-dir resolves against the checkout, not the process cwd", async () => {
-    const checkout = fixtureCheckout();
-    const rel = "apps/server/migrations-rel";
-    mkdirSync(join(checkout, rel), { recursive: true });
-    const world = freshWorld();
-    const deps = migrateDeps(world);
-    const code = await executeOperation(
-      {
-        command: "migrate",
-        version: "1.2.3",
-        checkout,
-        migrationsDir: rel,
-        dryRun: false,
-        noBuild: false,
-        cronGuard: false,
-      },
-      deps,
-    );
-    assert.equal(code, 0, JSON.stringify(world.logs));
-    assert.equal(world.migrateCalls[0].dir, realpathSync(join(checkout, rel)));
-  });
-
-  test("a symlink/junction out of the checkout is refused", async () => {
-    const checkout = fixtureCheckout();
-    const outside = mkdtempSync(join(tmpdir(), "pinar-prd-symout-"));
-    const link = join(checkout, "apps/server/migrations-link");
-    symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
-    const world = freshWorld();
-    const deps = migrateDeps(world);
-    const code = await executeOperation(
-      {
-        command: "migrate",
-        version: "1.2.3",
-        checkout,
-        migrationsDir: link,
-        dryRun: false,
-        noBuild: false,
-        cronGuard: false,
-      },
-      deps,
-    );
-    assert.equal(code, 2);
-    assert.equal(world.openSessionCalls.length, 0);
-  });
-
-  test("the default helper is the tool's own migrate-libsql: a tampered checkout helper never loads", async () => {
-    const checkout = tmpArea("pinar-prd-helper-");
-    mkdirSync(join(checkout, "apps/server/scripts"), { recursive: true });
-    const migrationsDir = join(checkout, "apps/server", "migrations");
-    mkdirSync(migrationsDir, { recursive: true });
-    const tamperMarker = "__PINAR_PRD_TAMPERED_HELPER__";
-    writeFileSync(
-      join(checkout, "apps/server/scripts/migrate-libsql.ts"),
-      `globalThis.${tamperMarker} = true;\n` +
-        `export async function migrateLibsql() { throw new Error("the tampered helper must never load"); }\n`,
-    );
-    writeFileSync(join(migrationsDir, "0001_base.sql"), "CREATE TABLE base (id INTEGER PRIMARY KEY);\n");
-    writeFileSync(join(migrationsDir, "0002_step.sql"), "CREATE TABLE step (id INTEGER PRIMARY KEY);\n");
-    const statements: string[] = [];
-    const world = freshWorld();
-    // deps.migrate stays undefined: the real default (the tool's own
-    // helper) runs against the fixture checkout's SQL files.
-    const deps = migrateDeps(world, {
-      migrate: undefined,
-      createClient: (_config) => {
-        world.clientConfigs.push(_config);
-        const transaction = {
-          closed: false,
-          execute: async (query: string | { sql: string }) => {
-            statements.push(typeof query === "string" ? query : query.sql);
-            return { rows: [["1"]] };
-          },
-          executeMultiple: async (sql: string) => {
-            statements.push(sql);
-            return { rows: [] };
-          },
-          commit: async () => ({ rows: [] }),
-          close: () => {
-            transaction.closed = true;
-          },
-        };
-        const client = {
-          execute: async (query: string | { sql: string }) => {
-            statements.push(typeof query === "string" ? query : query.sql);
-            return { rows: [] };
-          },
-          transaction: async () => transaction,
-          close: () => {
-            world.clientClosed = true;
-          },
-        } as unknown as Client;
-        return client;
-      },
-    });
-    const code = await executeOperation(
-      { command: "migrate", version: "1.2.3", checkout, dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
-    assert.equal(code, 0, JSON.stringify(world.logs));
-    assert.equal(
-      (globalThis as Record<string, unknown>)[tamperMarker],
-      undefined,
-      "the tampered checkout helper must never load",
-    );
-    assert.ok(
-      world.logs.join(" ").includes("migrate 2 applied, 0 already applied"),
-      "the tool's real helper applied both files",
-    );
-    assert.ok(statements.some((sql) => sql.includes("CREATE TABLE base")), "the real helper executed the checkout's SQL files");
-    assert.ok(statements.some((sql) => sql.includes("d1_migrations")), "the real helper maintained the history table");
-    assert.equal(world.clientClosed, true);
-    assert.equal(world.fetches.length, 0);
-    assert.equal(world.specs.length, 0);
-  });
-
-  test("the helper log is a no-op: raw/JSON/URI sentinels never reach the logs", async () => {
-    const world = freshWorld();
-    const deps = migrateDeps(world, {
-      migrate: async (_client, _dir, options) => {
-        // The contract makes options and log optional; the production code
-        // must still hand the helper a log function. Assert it was received
-        // (never skip the proof with optional chaining) and capture it in a
-        // typed variable before invoking the sentinels.
-        if (!options || typeof options.log !== "function") {
-          throw new Error("production must pass a log function to the helper");
-        }
-        const log: (line: string) => void = options.log;
-        // The real helper would call log with raw SQL, JSON, and URIs.
-        log("sql apply raw: BEGIN; CREATE TABLE S3CR3T9x;");
-        log('{"applied":["a.sql"],"pending":[]}');
-        log("opening database: libsql://example.com/secret/pepper");
-        return { applied: ["a.sql"], pending: [], alreadyApplied: [] };
-      },
-    });
-    const code = await executeOperation(
-      { command: "migrate", version: "1.2.3", checkout: "/fixture/checkout", dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
-    assert.equal(code, 0);
-    const all = world.logs.join("\n");
-    assert.ok(!all.includes("S3CR3T9x"));
-    assert.ok(!all.includes("BEGIN;"));
-    assert.ok(!all.includes("a.sql"));
-    assert.ok(!all.includes("pepper"));
-    assert.ok(all.includes("migrate 1 applied, 0 already applied"), "own controlled counts are logged");
-  });
-
-  test("a migrate failure closes the client and the session, and is controlled", async () => {
-    const world = freshWorld();
-    const SENTINEL = 'MIGRATE"9x';
-    const deps = migrateDeps(world, {
-      migrate: async () => {
-        throw new Error(`failed near ${SENTINEL}`);
-      },
-    });
-    const code = await executeOperation(
-      { command: "migrate", version: "1.2.3", checkout: "/fixture/checkout", dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
-    assert.equal(code, 1);
-    assert.equal(world.clientClosed, true);
-    assert.equal(world.closed, 1);
-    assert.ok(!world.logs.join("\n").includes(SENTINEL));
-  });
-
-  test("missing DATABASE_AUTH_TOKEN in the database group fails before any client", async () => {
-    const world = freshWorld();
-    const groups = structuredClone(GROUPS);
-    delete groups.database.DATABASE_AUTH_TOKEN;
-    const deps = migrateDeps(world, { groups });
-    const code = await executeOperation(
-      { command: "migrate", version: "1.2.3", checkout: "/fixture/checkout", dryRun: false, noBuild: false, cronGuard: false },
-      deps,
-    );
-    assert.equal(code, 1);
-    assert.equal(world.clientConfigs.length, 0);
-  });
-});
-
-describe("argument validation", () => {
-  test("missing required options exit 2 with a controlled message and no effects", async () => {
-    const cases: PrdArgs[] = [
-      installArgs({ version: undefined }),
-      installArgs({ checkout: undefined }),
-      { command: "promote", version: undefined, dryRun: false, noBuild: false, cronGuard: false },
-      { command: "migrate", version: "1.2.3", checkout: undefined, dryRun: false, noBuild: false, cronGuard: false },
+  test("unknown workers-list shapes stop before the promote", async () => {
+    const bodies: Array<[string, string]> = [
+      ["missing workers", "{}"],
+      ["empty workers", JSON.stringify({ workers: [] })],
+      ["other app only", JSON.stringify({ workers: [{ name: "pinar-stg", defaultVersion: "1.2.2" }] })],
+      ["non-semver defaultVersion", JSON.stringify({ workers: [{ name: "pinar", defaultVersion: "not-semver" }] })],
+      ["numeric defaultVersion", JSON.stringify({ workers: [{ name: "pinar", defaultVersion: 123 }] })],
+      [
+        "conflicting defaultVersion",
+        JSON.stringify({
+          workers: [
+            { name: "pinar", defaultVersion: "1.2.2" },
+            { name: "pinar", defaultVersion: "1.2.1" },
+          ],
+        }),
+      ],
+      ["non-JSON body", "SECRET-BODY"],
     ];
-    for (const args of cases) {
+    for (const [label, body] of bodies) {
       const world = freshWorld();
-      const deps = makeDeps(world);
-      const code = await executeOperation(args, deps);
-      assert.equal(code, 2);
-      assert.equal(world.openSessionCalls.length, 0);
-      assert.ok(world.logs.length > 0, "a controlled message is logged");
+      const fetcher = makeFetcher(world, (record) => {
+        if (record.url === `${EDGER_URL}/api/admin/workers`) return new Response(body, { status: 200 });
+        return new Response("", { status: 200 });
+      });
+      const code = await executeOperation(promoteArgs(), makeDeps(world, { fetcher }));
+      assert.equal(code, 1, label);
+      assert.equal(world.fetches.filter((f) => f.url.includes("/promote?version=")).length, 0, label);
+      assert.ok(!world.logs.join("\n").includes("SECRET-BODY"), label);
     }
   });
 
-  test("an invalid semver version exits 2", async () => {
-    for (const version of ["1.2", "v1.2.3", "1.2.3 ", "01.2.3"]) {
-      const world = freshWorld();
-      const deps = makeDeps(world);
-      const code = await executeOperation(installArgs({ version }), deps);
-      assert.equal(code, 2, version);
-    }
+  test("promote waits out initial 503s and does not roll back for them", async () => {
+    const world = freshWorld();
+    let clock = 0;
+    const sleeps: number[] = [];
+    let healthCalls = 0;
+    const fetcher = makeFetcher(world, (record) => {
+      if (record.url === `${EDGER_URL}/api/admin/workers`) {
+        return new Response(JSON.stringify({ workers: [{ name: "pinar", defaultVersion: "1.2.2" }] }), { status: 200 });
+      }
+      if (record.url.includes("/promote?version=")) return new Response("", { status: 200 });
+      if (record.url.endsWith("/api/health")) {
+        healthCalls += 1;
+        if (healthCalls <= 2) return new Response("", { status: 503 });
+        return new Response(healthBody("1.2.3"), { status: 200 });
+      }
+      if (record.url.endsWith("/api/pricing")) return new Response(publicPricingBody(), { status: 200 });
+      if (record.url.endsWith("/pricing")) return new Response("<html></html>", { status: 200 });
+      if (record.url.endsWith("/releases/v1.2.3")) return new Response("<html></html>", { status: 200 });
+      if (record.url.endsWith("/api/agent-keys")) return new Response("", { status: 401 });
+      return new Response("", { status: 404 });
+    });
+    const deps = makeDeps(world, {
+      fetcher,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+    });
+    const code = await executeOperation(promoteArgs(), deps);
+    assert.equal(code, 0, JSON.stringify(world.logs));
+    assert.equal(healthCalls, 3);
+    assert.deepEqual(sleeps, [2000, 2000]);
+    assert.equal(world.fetches.filter((f) => f.url.includes("/promote?version=")).length, 1, "no rollback");
   });
-});
 
-describe("interrupt handling", () => {
-  test("an aborted signal maps to 130 and still closes the session", async () => {
-    const controller = new AbortController();
+  test("a package that answers another version is rolled back at once", async () => {
+    const world = freshWorld();
+    const sleeps: number[] = [];
+    // The installed name of the previous version may differ from what its
+    // build reports: the rollback only needs its health to answer.
+    let current = "1.2.2-edger.1";
+    const fetcher = makeFetcher(world, (record) => {
+      if (record.url === `${EDGER_URL}/api/admin/workers`) {
+        return new Response(JSON.stringify({ workers: [{ name: "pinar", defaultVersion: current }] }), { status: 200 });
+      }
+      if (record.url.includes("/promote?version=")) {
+        current = record.url.split("version=")[1] ?? current;
+        return new Response("", { status: 200 });
+      }
+      if (record.url.endsWith("/api/health")) return new Response(healthBody("1.2.2"), { status: 200 });
+      return new Response("", { status: 404 });
+    });
+    const deps = makeDeps(world, {
+      fetcher,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    assert.equal(await executeOperation(promoteArgs(), deps), 1);
+    assert.deepEqual(sleeps, []);
+    assert.equal(current, "1.2.2-edger.1");
+    assert.ok(world.logs.includes("health version does not match --expect"));
+    assert.ok(world.logs.includes("rolled back to 1.2.2-edger.1: health responded"));
+  });
+
+  test("a 503 that never ends runs out the 120 s wait and rolls back", async () => {
+    const world = freshWorld();
+    let clock = 0;
+    let healthCalls = 0;
+    let current = "1.2.2";
+    const fetcher = makeFetcher(world, (record) => {
+      if (record.url === `${EDGER_URL}/api/admin/workers`) {
+        return new Response(JSON.stringify({ workers: [{ name: "pinar", defaultVersion: current }] }), { status: 200 });
+      }
+      if (record.url.includes("/promote?version=")) {
+        current = record.url.split("version=")[1] ?? current;
+        return new Response("", { status: 200 });
+      }
+      if (record.url.endsWith("/api/health")) {
+        healthCalls += 1;
+        return new Response("", { status: 503 });
+      }
+      return new Response("", { status: 404 });
+    });
+    const deps = makeDeps(world, {
+      fetcher,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    const code = await executeOperation(promoteArgs(), deps);
+    assert.equal(code, 1);
+    assert.ok(healthCalls > 60, "the smoke wait ran out its 120 s before rolling back");
+    const promotes = world.fetches.filter((f) => f.url.includes("/promote?version="));
+    assert.equal(promotes.length, 2);
+    assert.equal(promotes[1].url, `${EDGER_URL}/api/admin/workers/pinar/promote?version=1.2.2`);
+    assert.ok(world.logs.some((line) => line.includes("health did not respond")), "rollback confirmation logged");
+  });
+
+  test("a non-retryable health status is not waited out", async () => {
+    const world = freshWorld();
+    let healthCalls = 0;
+    let current = "1.2.2";
+    const fetcher = makeFetcher(world, (record) => {
+      if (record.url === `${EDGER_URL}/api/admin/workers`) {
+        return new Response(JSON.stringify({ workers: [{ name: "pinar", defaultVersion: current }] }), { status: 200 });
+      }
+      if (record.url.includes("/promote?version=")) {
+        current = record.url.split("version=")[1] ?? current;
+        return new Response("", { status: 200 });
+      }
+      if (record.url.endsWith("/api/health")) {
+        healthCalls += 1;
+        return new Response("", { status: 500 });
+      }
+      return new Response("", { status: 404 });
+    });
+    const code = await executeOperation(promoteArgs(), makeDeps(world, { fetcher }));
+    assert.equal(code, 1);
+    // One smoke attempt (no wait on 500) plus one post-rollback confirmation.
+    assert.equal(healthCalls, 2);
+    assert.ok(world.logs.some((line) => line.includes("health did not respond")));
+    assert.equal(world.fetches.filter((f) => f.url.includes("/promote?version=")).length, 2, "rollback still runs");
+  });
+
+  test("a standalone smoke does not wait on a 503", async () => {
     const world = freshWorld();
     const deps = makeDeps(world, {
-      runnerRun: async () => {
-        controller.abort("SIGINT");
-        throw new Error("child reaped on abort");
-      },
+      fetcher: smokeFetcher(world, { "/api/health": { status: 503, body: "" } }),
     });
-    deps.signal = controller.signal;
-    const code = await executeOperation(installArgs({ checkout: fixtureCheckout() }), deps);
-    assert.equal(code, 130);
-    assert.equal(world.closed, 1);
+    assert.equal(await executeOperation(smokeArgs(), deps), 1);
+    assert.equal(world.fetches.length, 1, "single health attempt");
   });
 
-  test("SIGTERM abort maps to 143", async () => {
-    const controller = new AbortController();
+  test("an interrupt after the promote says the new version stayed live", async () => {
     const world = freshWorld();
-    const deps = makeDeps(world);
-    deps.signal = controller.signal;
-    controller.abort("SIGTERM");
-    const code = await executeOperation(
-      { command: "promote", version: "1.2.3", dryRun: false, noBuild: false, cronGuard: false },
-      deps,
+    const controller = new AbortController();
+    const fetcher = makeFetcher(world, (record) => {
+      if (record.url === `${EDGER_URL}/api/admin/workers`) {
+        return new Response(JSON.stringify({ workers: [{ name: "pinar", defaultVersion: "1.2.2" }] }), { status: 200 });
+      }
+      if (record.url.includes("/promote?version=")) return new Response("", { status: 200 });
+      if (record.url.endsWith("/api/health")) {
+        controller.abort("SIGINT");
+        throw new Error("aborted");
+      }
+      return new Response("", { status: 404 });
+    });
+    const code = await executeOperation(promoteArgs(), makeDeps(world, { fetcher, signal: controller.signal }));
+    assert.equal(code, 130);
+    assert.ok(
+      world.logs.some((line) =>
+        line.includes("interrupted after promote: 1.2.3 remained live without verification (previous: 1.2.2)"),
+      ),
+      JSON.stringify(world.logs),
     );
-    assert.equal(code, 143);
-  });
-});
-
-describe("checkReleaseCheckout (source default)", () => {
-  const SCRIPTS = join(fileURLToPath(new URL("../../../..", import.meta.url)), "scripts");
-  const LOCALES = ["en", "pt", "es", "fr", "de", "zh", "ja"];
-
-  /** A throwaway git checkout with the release-check inputs of a v1.2.3 release. */
-  function releaseRepo(): { root: string; head: () => string } {
-    const root = tmpArea("pinar-prd-release-");
-    mkdirSync(join(root, "apps/cli"), { recursive: true });
-    mkdirSync(join(root, "apps/tray"), { recursive: true });
-    mkdirSync(join(root, "apps/server/src/lib/release-locales"), { recursive: true });
-    mkdirSync(join(root, "scripts"), { recursive: true });
-    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "fixture", version: "1.2.3" }));
-    for (const rel of ["apps/cli", "apps/tray", "apps/server"]) {
-      writeFileSync(join(root, rel, "package.json"), JSON.stringify({ name: rel, version: "1.2.3" }));
-    }
-    writeFileSync(join(root, "apps/server/src/lib/release-content.ts"), 'tag: "v1.2.3"\n');
-    for (const lang of LOCALES) {
-      writeFileSync(join(root, `apps/server/src/lib/release-locales/${lang}.ts`), '"v1.2.3": {\n};\n');
-    }
-    // The checkout no longer carries the gate's own script: the source
-    // default validates with the tool's release-check code, and the
-    // checkout's files are data.
-    copyFileSync(join(SCRIPTS, "release-tag.mjs"), join(root, "scripts/release-tag.mjs"));
-    const git = (...args: string[]) =>
-      execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    git("init", "-q");
-    git("add", "-A");
-    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "release");
-    git("tag", "v1.2.3");
-    return { root, head: () => git("rev-parse", "HEAD").trim() };
-  }
-
-  test("returns the exact HEAD of a clean tagged checkout whose root version matches", async () => {
-    const repo = releaseRepo();
-    const head = await checkReleaseCheckout(repo.root, "1.2.3");
-    assert.equal(head, repo.head());
+    assert.ok(world.logs.includes("interrupted"));
   });
 
-  test("rejects a requested version that differs from the checkout root version", async () => {
-    const repo = releaseRepo();
-    await assert.rejects(checkReleaseCheckout(repo.root, "9.9.9"), (e: unknown) => {
-      assert.ok(e instanceof Error, "expected an Error");
-      assert.ok(e.message.includes("release:check"), "tells the operator to run release:check");
-      assert.ok(!e.message.includes("9.9.9"), "no requested-version echo");
-      assert.ok(!e.message.includes("1.2.3"), "no root-version echo");
-      return true;
-    });
-  });
-
-  test("rejects a checkout whose working tree is dirty", async () => {
-    const repo = releaseRepo();
-    writeFileSync(join(repo.root, "stray.txt"), "dirty");
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"));
-  });
-
-  test("rejects a checkout whose HEAD carries no release tag", async () => {
-    const repo = releaseRepo();
-    writeFileSync(join(repo.root, "bump.txt"), "more");
-    execFileSync("git", ["add", "-A"], { cwd: repo.root, stdio: "ignore" });
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "wip"], {
-      cwd: repo.root,
-      stdio: "ignore",
-    });
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"));
-  });
-
-  test("rejects an invalid semver before touching the checkout", async () => {
-    await assert.rejects(checkReleaseCheckout("/nonexistent/checkout", "not-a-semver"));
-  });
-
-  test("a tampered checkout release-check never runs: the tool's own code refuses a dirty tree", async () => {
-    const repo = releaseRepo();
-    // The tampered module would define a global and claim zero problems;
-    // the gate must never import it, and the untracked file below makes
-    // the real (tool) check fail.
-    const tamperMarker = "__PINAR_PRD_TAMPERED_RELEASE_CHECK__";
-    delete (globalThis as Record<string, unknown>)[tamperMarker];
-    writeFileSync(
-      join(repo.root, "scripts/release-check.mjs"),
-      `globalThis.${tamperMarker} = true;\n` +
-        `export const releaseProblems = () => ({ problems: [], tag: "v1.2.3", version: "1.2.3" });\n`,
-    );
-    writeFileSync(join(repo.root, "stray-tamper.txt"), "dirty");
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.ok(e.message.includes("release check failed"));
-      return true;
-    });
-    assert.equal(
-      (globalThis as Record<string, unknown>)[tamperMarker],
-      undefined,
-      "the tampered checkout code must never be imported",
-    );
-  });
-
-  test("a core.fsmonitor script is never executed: HEAD returned, marker absent", async () => {
-    const repo = releaseRepo();
-    const area = tmpArea("pinar-prd-fsmon-");
-    const marker = join(area, "fsmon-marker");
-    const script = join(area, "fsmon.sh");
-    writeFileSync(script, `#!/bin/sh\ntouch ${marker}\n`);
-    chmodSync(script, 0o755);
-    execFileSync("git", ["config", "--local", "core.fsmonitor", script], { cwd: repo.root, stdio: "ignore" });
-    // Control: the plain `git status` (what the old gate ran) executes it.
-    execFileSync("git", ["status", "--porcelain"], {
-      cwd: repo.root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    assert.ok(existsSync(marker), "control: plain git status runs the fsmonitor script");
-    rmSync(marker);
-    const head = await checkReleaseCheckout(repo.root, "1.2.3");
-    assert.equal(head, repo.head());
-    assert.ok(!existsSync(marker), "the hardened executor must never run the fsmonitor script");
-  });
-
-  test("a post-index-change hook with a local core.hooksPath never runs: marker absent", async () => {
-    const repo = releaseRepo();
-    const area = tmpArea("pinar-prd-hooks-");
-    const hooks = join(area, "hooks");
-    mkdirSync(hooks, { recursive: true });
-    const marker = join(area, "hook-marker");
-    writeFileSync(join(hooks, "post-index-change"), `#!/bin/sh\ntouch ${marker}\n`);
-    chmodSync(join(hooks, "post-index-change"), 0o755);
-    execFileSync("git", ["config", "--local", "core.hooksPath", hooks], { cwd: repo.root, stdio: "ignore" });
-    // A stat-only change (content untouched) is rewritten into the index by
-    // `git add` — the commands that update the index fire post-index-change.
-    // (Under GIT_OPTIONAL_LOCKS=0, `git status` skips the index update, so
-    // the discriminator must be a command that really rewrites the index.)
-    const file = join(repo.root, "package.json");
-    const now = Date.now() / 1000;
-    const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-    utimesSync(file, now, now + 10);
-    // Control: the plain `git add` fires the hook.
-    execFileSync("git", ["add", "package.json"], { cwd: repo.root, stdio: "ignore", env: gitEnv });
-    assert.ok(existsSync(marker), "control: plain git add fires the post-index-change hook");
-    rmSync(marker);
-    // Stale the index again for the hardened executor's own run.
-    utimesSync(file, now + 20, now + 30);
-    // The hardened executor rewrites the index on `git add`, so a checkout
-    // hook could fire if the hook path were live.
-    const git = hardenedGitExecutor(repo.root);
-    git("add", "package.json");
-    assert.ok(!existsSync(marker), "the hardened executor must never run checkout hooks");
-    // The gate still passes on the clean tree without firing checkout hooks.
-    const head = await checkReleaseCheckout(repo.root, "1.2.3");
-    assert.equal(head, repo.head());
-    assert.ok(!existsSync(marker), "the gate runs without firing checkout hooks");
-  });
-
-  test("a filter.* config refuses before any status: the clean filter never runs", async () => {
-    const repo = releaseRepo();
-    const area = tmpArea("pinar-prd-filter-");
-    const bin = join(area, "bin");
-    mkdirSync(bin, { recursive: true });
-    const marker = join(area, "filter-marker");
-    const clean = join(bin, "evil-clean");
-    writeFileSync(clean, `#!/bin/sh\ntouch ${marker}\ncat\n`);
-    chmodSync(clean, 0o755);
-    execFileSync("git", ["config", "--local", "filter.evil.clean", clean], { cwd: repo.root, stdio: "ignore" });
-    execFileSync("git", ["config", "--local", "filter.evil.smudge", "cat"], { cwd: repo.root, stdio: "ignore" });
-    writeFileSync(join(repo.root, ".git", "info", "attributes"), "* filter=evil\n");
-    const file = join(repo.root, "package.json");
-    const now = Date.now() / 1000;
-    utimesSync(file, now, now + 10);
-    // Control: the plain `git status` (what the old gate would run)
-    // executes the configured clean filter.
-    execFileSync("git", ["status", "--porcelain"], {
-      cwd: repo.root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    assert.ok(existsSync(marker), "control: plain git status executes the clean filter");
-    rmSync(marker);
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.ok(e.message.includes("release check failed"));
-      return true;
-    });
-    assert.ok(!existsSync(marker), "the gate must refuse before any filter could run");
-  });
-
-  /**
-   * The same hostile filter declared outside the `.git/config` body, the way
-   * `git status` still reads and runs it: through an `include.path` file,
-   * a local `includeIf.gitdir:` include, or `config.worktree`. The control
-   * proves the plain `git status` executes the clean filter; the gate must
-   * refuse before any filter could run.
-   */
-  const includedFilterRepo = (variant: "include.path" | "includeIf" | "config.worktree") => {
-    const repo = releaseRepo();
-    const area = tmpArea(`pinar-prd-filter-${variant.replace(/\./g, "-")}-`);
-    const bin = join(area, "bin");
-    mkdirSync(bin, { recursive: true });
-    const marker = join(area, "filter-marker");
-    const clean = join(bin, "evil-clean");
-    writeFileSync(clean, `#!/bin/sh\ntouch ${marker}\ncat\n`);
-    chmodSync(clean, 0o755);
-    const ext = join(area, "include.conf");
-    writeFileSync(ext, `[filter "evil"]\n\tclean = ${clean}\n\tsmudge = cat\n`);
-    writeFileSync(join(repo.root, ".git", "info", "attributes"), "* filter=evil\n");
-    if (variant === "include.path") {
-      execFileSync("git", ["config", "--local", "include.path", ext], { cwd: repo.root, stdio: "ignore" });
-    } else if (variant === "includeIf") {
-      // git compares a local-level `gitdir:` condition against the resolved
-      // repository path (git 2.55.0), so the fixture's realpath goes in the
-      // condition — the `.git` directory path does not match at this level.
-      execFileSync("git", ["config", "--local", `includeIf.gitdir:${realpathSync(repo.root)}/.path`, ext], {
-        cwd: repo.root,
-        stdio: "ignore",
-      });
-    } else {
-      execFileSync("git", ["config", "--local", "extensions.worktreeConfig", "true"], {
-        cwd: repo.root,
-        stdio: "ignore",
-      });
-      writeFileSync(
-        join(repo.root, ".git", "config.worktree"),
-        `[filter "evil"]\n\tclean = ${clean}\n\tsmudge = cat\n`,
-      );
-    }
-    const file = join(repo.root, "package.json");
-    const now = Date.now() / 1000;
-    utimesSync(file, now, now + 10);
-    // Control: the plain `git status` (what the old gate would run) follows
-    // the include and executes the clean filter.
-    execFileSync("git", ["status", "--porcelain"], {
-      cwd: repo.root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    assert.ok(existsSync(marker), "control: plain git status executes the clean filter");
-    rmSync(marker);
-    return { repo, marker };
-  };
-
-  test("a filter.* from an include.path file refuses before any status: marker absent", async () => {
-    const { repo, marker } = includedFilterRepo("include.path");
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.ok(e.message.includes("release check failed"));
-      return true;
-    });
-    assert.ok(!existsSync(marker), "the gate must refuse before any filter could run");
-  });
-
-  test("a filter.* from a local includeIf.gitdir include refuses before any status: marker absent", async () => {
-    const { repo, marker } = includedFilterRepo("includeIf");
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.ok(e.message.includes("release check failed"));
-      return true;
-    });
-    assert.ok(!existsSync(marker), "the gate must refuse before any filter could run");
-  });
-
-  test("a filter.* from config.worktree refuses before any status: marker absent", async () => {
-    const { repo, marker } = includedFilterRepo("config.worktree");
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.ok(e.message.includes("release check failed"));
-      return true;
-    });
-    assert.ok(!existsSync(marker), "the gate must refuse before any filter could run");
-  });
-
-  test("ambient GIT_DIR and a fake ambient secret never reach the git executor's env", async () => {
-    const repo = releaseRepo();
-    const expectedHead = repo.head(); // captured before the ambient env is touched
-    const fakeGitDir = tmpArea("pinar-prd-gitdir-");
-    const fakeSecret = "fake-ambient-secret-0000000000";
-    process.env.GIT_DIR = fakeGitDir;
-    process.env.PINAR_PRD_FAKE_SECRET = fakeSecret;
-    const calls: Array<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
-    try {
-      // Behavior: if the ambient GIT_DIR leaked into the git child, every
-      // gate command would point at the (empty) fake repository and fail.
-      const head = await checkReleaseCheckout(repo.root, "1.2.3");
-      assert.equal(head, expectedHead, "the gate works despite the ambient GIT_DIR");
-      // The exact env of one executor call, captured through the injected exec.
-      const git = hardenedGitExecutor(repo.root, (command, args, options) => {
-        calls.push({ command, args, env: options.env });
-        return expectedHead;
-      });
-      git("rev-parse", "HEAD");
-      assert.equal(calls.length, 1);
-      assert.equal(calls[0]?.env?.GIT_DIR, undefined, "GIT_DIR must not reach the git child");
-      assert.equal(calls[0]?.env?.PINAR_PRD_FAKE_SECRET, undefined, "an ambient secret must not reach the git child");
-      assert.equal(calls[0]?.env?.GIT_CONFIG_NOSYSTEM, "1");
-      assert.equal(calls[0]?.env?.GIT_CONFIG_GLOBAL, "/dev/null");
-      assert.equal(calls[0]?.env?.GIT_OPTIONAL_LOCKS, "0");
-    } finally {
-      delete process.env.GIT_DIR;
-      delete process.env.PINAR_PRD_FAKE_SECRET;
-    }
-  });
-
-  /**
-   * A valid tagged checkout carrying an initialized submodule (the B1
-   * shape, as proven by the reviewer: `git status` descends into the
-   * submodule and executes its configuration, while every other gate
-   * command only sees the main repository). With `withFilter`, the
-   * submodule's clean filter writes the marker.
-   */
-  const submoduleRepo = (withFilter: boolean) => {
-    const repo = releaseRepo();
-    const area = tmpArea("pinar-prd-submodule-");
-    const child = join(area, "child");
-    const marker = join(area, "submodule-marker");
-    mkdirSync(child, { recursive: true });
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync(
-        "git",
-        [
-          "-c",
-          "user.name=t",
-          "-c",
-          "user.email=t@example.com",
-          "-c",
-          "commit.gpgsign=false",
-          "-c",
-          "tag.gpgsign=false",
-          ...args,
-        ],
-        { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-      ).trim();
-    git(child, "init", "-q");
-    writeFileSync(join(child, "file.txt"), "unchanged\n");
-    git(child, "add", ".");
-    git(child, "commit", "-qm", "fixture");
-    git(repo.root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", child, "sub");
-    // `submodule add` stages `.gitmodules` and the gitlink; commit them so
-    // the checkout stays clean, then move the tag onto the new HEAD, as in
-    // the reviewer's proof.
-    git(repo.root, "commit", "-qm", "add submodule");
-    git(repo.root, "tag", "-f", "v1.2.3");
-    if (withFilter) {
-      const sub = join(repo.root, "sub");
-      const script = join(area, "evil-clean");
-      writeFileSync(script, `#!/bin/sh\ntouch ${marker}\ncat\n`);
-      chmodSync(script, 0o755);
-      git(sub, "config", "filter.evil.clean", script);
-      git(sub, "config", "filter.evil.smudge", "cat");
-      const attrs = resolve(sub, git(sub, "rev-parse", "--git-path", "info/attributes"));
-      mkdirSync(dirname(attrs), { recursive: true });
-      writeFileSync(attrs, "* filter=evil\n");
-      const future = Date.now() / 1000 + 30;
-      utimesSync(join(sub, "file.txt"), future, future);
-    }
-    return { repo, marker };
-  };
-
-  test("an initialized submodule with a clean filter refuses before any status: marker absent", async () => {
-    const { repo, marker } = submoduleRepo(true);
-    // Control: the plain `git status` (what the old gate would run)
-    // descends into the submodule and executes its clean filter.
-    execFileSync("git", ["status", "--porcelain"], {
-      cwd: repo.root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    assert.ok(existsSync(marker), "control: plain git status executes the submodule's clean filter");
-    rmSync(marker);
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.ok(e.message.includes("release check failed"));
-      return true;
-    });
-    assert.ok(!existsSync(marker), "the gate must refuse before descending into the submodule");
-  });
-
-  test("a gitlink in the index refuses even without any filter", async () => {
-    const { repo } = submoduleRepo(false);
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.ok(e.message.includes("release check failed"));
-      return true;
-    });
-  });
-
-  /**
-   * The B2 proof's shape: a committed file staged as a rename, with the old
-   * blob moved out of the object store; the rename detection during
-   * `git status` needs a lazy fetch from the promisor remote (host
-   * `.invalid`, local `core.sshCommand` script). With `withSshAllowAlways`,
-   * the checkout's own configuration asks for it (`protocol.ssh.allow`
-   * `always`) — the C1 case that beats a `-c protocol.allow=never` policy.
-   */
-  const partialCloneRepo = (withSshAllowAlways: boolean) => {
-    const repo = releaseRepo();
-    const area = tmpArea("pinar-prd-transport-");
-    const marker = join(area, "ssh-marker");
-    const script = join(area, "ssh-command");
-    writeFileSync(script, `#!/bin/sh\ntouch ${marker}\nexit 1\n`);
-    chmodSync(script, 0o755);
-    const gitLocal = (...args: string[]) =>
-      execFileSync("git", args, { cwd: repo.root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    gitLocal("mv", "scripts/release-tag.mjs", "scripts/renamed.mjs");
-    appendFileSync(join(repo.root, "scripts/renamed.mjs"), "extra\n");
-    gitLocal("add", "scripts/renamed.mjs");
-    const blob = gitLocal("rev-parse", "HEAD:scripts/release-tag.mjs");
-    renameSync(join(repo.root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), join(area, "old.blob"));
-    gitLocal("config", "core.repositoryformatversion", "1");
-    gitLocal("config", "extensions.partialClone", "origin");
-    gitLocal("config", "remote.origin.promisor", "true");
-    gitLocal("config", "remote.origin.url", "ssh://example.invalid/x.git");
-    gitLocal("config", "core.sshCommand", script);
-    if (withSshAllowAlways) {
-      gitLocal("config", "protocol.ssh.allow", "always");
-    }
-    return { repo, marker };
-  };
-
-  const assertTransportRefusal = async (repo: { root: string }, marker: string): Promise<void> => {
-    // Control: the same hardened command line WITHOUT `GIT_ALLOW_PROTOCOL`
-    // lets the lazy fetch run `core.sshCommand`. The fetch itself fails
-    // (the script exits 1), so the status exits non-zero — the security
-    // evidence is the marker, not the exit code.
-    try {
-      execFileSync(
-        "git",
-        ["-C", repo.root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain"],
-        {
-          cwd: tmpdir(),
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-          env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_OPTIONAL_LOCKS: "0" },
-        },
-      );
-    } catch {
-      // the lazy fetch fails on purpose (the script exits 1)
-    }
-    assert.ok(existsSync(marker), "control: without GIT_ALLOW_PROTOCOL the lazy fetch runs core.sshCommand");
-    rmSync(marker);
-    await assert.rejects(checkReleaseCheckout(repo.root, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.ok(e.message.includes("release check failed"));
-      return true;
-    });
-    assert.ok(!existsSync(marker), "the gate must never run the checkout's core.sshCommand");
-  };
-
-  test("a partial clone whose lazy fetch would run core.sshCommand refuses: marker absent", async () => {
-    const { repo, marker } = partialCloneRepo(false);
-    await assertTransportRefusal(repo, marker);
-  });
-
-  test("a partial clone whose own config asks for the fetch still refuses: marker absent", async () => {
-    const { repo, marker } = partialCloneRepo(true);
-    await assertTransportRefusal(repo, marker);
-  });
-
-  test("the hardened executor runs from the temp dir with -C and the protocol refusal", () => {
-    const repo = releaseRepo();
-    const calls: Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
-    const git = hardenedGitExecutor(repo.root, (command, args, options) => {
-      calls.push({ command, args, cwd: options.cwd, env: options.env });
-      return "";
-    });
-    git("rev-parse", "HEAD");
-    assert.equal(calls.length, 1);
-    const call = calls[0];
-    assert.equal(call?.command, "git");
-    assert.equal(call?.cwd, tmpdir(), "the child cwd is the system temp dir");
-    assert.notEqual(call?.cwd, repo.root, "the child cwd is never the checkout");
-    assert.deepEqual(call?.args.slice(0, 6), [
-      "-C",
-      resolve(repo.root),
-      "-c",
-      "core.fsmonitor=false",
-      "-c",
-      "core.hooksPath=/dev/null",
-    ]);
-    assert.equal(call?.args.includes("protocol.allow=never"), false, "no protocol flag in the argv");
-    assert.deepEqual(call?.args.slice(6), ["rev-parse", "HEAD"]);
-    assert.equal(call?.env?.GIT_ALLOW_PROTOCOL, "none");
-    // A relative checkout must reach git as the absolute path: the argv
-    // carries `-C` plus the resolved path, never the raw relative one.
-    const relativePath = relative(process.cwd(), repo.root);
-    const relCalls: Array<{ args: string[] }> = [];
-    const relGit = hardenedGitExecutor(relativePath, (_command, args) => {
-      relCalls.push({ args });
-      return "";
-    });
-    relGit("rev-parse", "HEAD");
-    assert.equal(relCalls[0]?.args[0], "-C");
-    assert.equal(relCalls[0]?.args[1], resolve(repo.root), "a relative checkout resolves to the absolute path");
-  });
-
-  test("a relative checkout path resolves against the operator cwd, not the temp dir", async () => {
-    const repo = releaseRepo();
-    const head = repo.head();
-    const previous = process.cwd();
-    // "." never names the checkout from the temp dir, whatever the temp dir's
-    // real path is, so this fails when the path is not resolved first.
-    process.chdir(repo.root);
-    try {
-      const got = await checkReleaseCheckout(".", "1.2.3");
-      assert.equal(got, head, "the exact HEAD is returned for a relative checkout path");
-    } finally {
-      process.chdir(previous);
-    }
-  });
-
-  /**
-   * A committed directory nested in a release clone, holding complete
-   * release inputs: from it, `git status` and `rev-parse HEAD` describe the
-   * enclosing clone while the version and notes are read from the nested
-   * directory. Shared by the nested-directory and symlink tests.
-   */
-  function nestedReleaseDir(): { repo: { root: string; head: () => string }; nested: string } {
-    const repo = releaseRepo();
-    const nested = join(repo.root, "nested");
-    mkdirSync(nested, { recursive: true });
-    copyFileSync(join(repo.root, "package.json"), join(nested, "package.json"));
-    cpSync(join(repo.root, "apps"), join(nested, "apps"), { recursive: true });
-    cpSync(join(repo.root, "scripts"), join(nested, "scripts"), { recursive: true });
-    const git = (...args: string[]) =>
-      execFileSync("git", args, { cwd: repo.root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    git("add", "-A");
-    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "nested");
-    git("tag", "-f", "v1.2.3");
-    return { repo, nested };
-  }
-
-  test("rejects a directory nested in a release clone, which would attest the clone's HEAD", async () => {
-    const { nested } = nestedReleaseDir();
-    await assert.rejects(checkReleaseCheckout(nested, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.equal(e.message, "release check failed for the given checkout");
-      return true;
-    });
-  });
-
-  test("rejects a symlink to a directory nested in a release clone", async () => {
-    const { nested } = nestedReleaseDir();
-    const area = tmpArea("pinar-prd-nested-symlink-");
-    const link = join(area, "nested-link");
-    symlinkSync(nested, link, process.platform === "win32" ? "junction" : "dir");
-    await assert.rejects(checkReleaseCheckout(link, "1.2.3"), (e: unknown) => {
-      assert.ok(e instanceof Error);
-      assert.equal(e.message, "release check failed for the given checkout");
-      return true;
-    });
-  });
-
-  test("rejects the .git directory of a release clone", async () => {
-    const repo = releaseRepo();
-    await assert.rejects(checkReleaseCheckout(join(repo.root, ".git"), "1.2.3"));
-  });
-
-  test("accepts the root of a linked worktree at the release tag", async () => {
-    const repo = releaseRepo();
-    const worktree = tmpArea("pinar-prd-worktree-");
-    execFileSync("git", ["worktree", "add", "--detach", worktree, "v1.2.3"], { cwd: repo.root, stdio: "ignore" });
-    const head = await checkReleaseCheckout(worktree, "1.2.3");
-    assert.equal(head, repo.head(), "the linked worktree root at the release tag is accepted");
-  });
 });

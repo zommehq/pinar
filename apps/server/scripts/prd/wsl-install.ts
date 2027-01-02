@@ -72,6 +72,10 @@ export function validateInstallPayload(payload: unknown): InstallPayload {
   }
   const noBuild = record["noBuild"];
   if (typeof noBuild !== "boolean") throw new PrdError("the install payload noBuild is not a boolean", 2);
+  const envName = record["envName"];
+  if (envName !== "production" && envName !== "staging") {
+    throw new PrdError("the install payload envName is not production or staging", 2);
+  }
   const envRaw = record["env"];
   if (typeof envRaw !== "object" || envRaw === null || Array.isArray(envRaw)) {
     throw new PrdError("the install payload has no env object", 2);
@@ -84,8 +88,8 @@ export function validateInstallPayload(payload: unknown): InstallPayload {
     env[name] = value;
   }
   // The env material carries its own identity, like the emitted env file.
-  if (env["DEPLOYMENT_ENV"] !== "production") {
-    throw new PrdError("the install payload env must declare DEPLOYMENT_ENV=production", 2);
+  if (env["DEPLOYMENT_ENV"] !== envName) {
+    throw new PrdError("the install payload env must declare DEPLOYMENT_ENV matching envName", 2);
   }
   const apiKey = record["apiKey"];
   if (typeof apiKey !== "string" || apiKey === "") {
@@ -94,7 +98,7 @@ export function validateInstallPayload(payload: unknown): InstallPayload {
   if (CONTROL_CHARS.test(apiKey)) {
     throw new PrdError("the install payload api key has control characters", 2);
   }
-  return { version, checkout, expectedCommit, edgerUrl, noBuild, env, apiKey };
+  return { version, checkout, expectedCommit, edgerUrl, noBuild, env, apiKey, envName };
 }
 
 /**
@@ -171,7 +175,7 @@ export async function runWslInstall(payload: unknown, deps: ReceiverDependencies
             "--url",
             material.edgerUrl,
             "--env",
-            "production",
+            material.envName,
             "--env-file",
             files.envFile,
             "--api-key-file",
