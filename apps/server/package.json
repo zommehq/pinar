@@ -43,6 +43,7 @@
     "ai": "^7.0.143",
     "aws4fetch": "1.0.20",
     "disposable-email-domains-js": "1.26.0",
+    "quickjs-wasi": "3.6.3",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-markdown": "^10.1.0"

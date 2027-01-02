@@ -37,12 +37,18 @@ export const CODE_MODE_MAX_WRITES = 50;
 
 type CodeModePackage = typeof import("@ai-sdk/code-mode");
 
+/** The part of the package that this file uses. */
+export type CodeModeSandbox = Pick<
+  CodeModePackage,
+  "CodeModeAbortedError" | "CodeModeError" | "CodeModeTimeoutError" | "experimental_runCodeMode"
+>;
+
 let loadedPackage: Promise<CodeModePackage> | null = null;
 
 // Loaded on the first run, never with this module. The package cannot load on
-// workerd: it makes random bytes in global scope and needs a module URL, which
-// a bundled Worker does not have. With a static import the whole Worker does
-// not start; loaded here, only code mode is unavailable there.
+// workerd: it makes random bytes in global scope, needs a module URL and runs
+// the script in a thread. The Workers build replaces it with
+// `workers-sandbox.ts` (the alias in vite.config.ts), which has the same names.
 function loadCodeModePackage(): Promise<CodeModePackage> {
   loadedPackage ??= import("@ai-sdk/code-mode").then(
     (codeMode) => {
@@ -114,7 +120,7 @@ interface BridgeFailure {
 }
 
 interface BridgeState {
-  codeMode: CodeModePackage;
+  codeMode: CodeModeSandbox;
   calls: number;
   writeAttempts: number;
   completedWrites: number;
@@ -236,15 +242,17 @@ export async function runPinarCode(input: {
   host: CodeModeHost;
   limits?: Partial<CodeModeLimits>;
   abortSignal?: AbortSignal;
+  /** Another sandbox, for the tests. */
+  loadSandbox?: () => Promise<CodeModeSandbox>;
 }): Promise<CodeModeRunResult> {
   const limits: CodeModeLimits = { ...CODE_MODE_DEFAULT_LIMITS, ...input.limits };
   const notRun = (code: CodeModeErrorCode, message: string): CodeModeRunResult => (
     { status: "error", code, message, hostCalls: 0, ...(limits.maxWrites === undefined ? {} : { writes: 0 }) }
   );
   if (input.abortSignal?.aborted) return notRun("aborted", "Code mode execution was aborted.");
-  let codeMode: CodeModePackage;
+  let codeMode: CodeModeSandbox;
   try {
-    codeMode = await loadCodeModePackage();
+    codeMode = await (input.loadSandbox ?? loadCodeModePackage)();
   } catch (error) {
     console.error("code mode: the sandbox package did not load", error);
     return notRun("script_error", "Code execution is not available on this server.");
