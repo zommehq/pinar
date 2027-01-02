@@ -38,7 +38,7 @@ const REAL_MANIFEST = readFileSync(join(SERVER_DIR, "edger", "manifest.yaml"), "
 const V1 = "0.0.0-dev.1760497200";
 const V2 = "0.0.0-dev.1760497200.2";
 const V3 = "0.0.0-dev.999";
-const UUID = "1b2c3d4e-5f6a-7b8c-9d0e-1f2a3b4c5d6e";
+const UUID = "fixture-request-id";
 const BASE = "2026-10-15T03:00:00.123456Z  INFO edger_orchestrator::cron: cron dispatched";
 
 /** A `cron dispatched` line with the documented field order. */

@@ -1,15 +1,16 @@
 /**
  * Production operations for the owner's portable production tool
- * (install / smoke / promote / migrate) and the pure planning layer around
- * the existing `edger-install.ts`, `migrate-libsql.ts` and
- * `scripts/release-check.mjs` helpers.
+ * (install / smoke / promote) and the pure planning layer around the
+ * existing `edger-install.ts` and `scripts/release-check.mjs` helpers.
+ * Migrations are applied by EdgeR on the first start of a version, so
+ * there is no migrate command and no sqld channel.
  *
  * The module is driven entirely by injected effects (`OperationDependencies`):
  * a production session (owned by the transport layer), a native process
  * runner, the private-file helper and a fetcher. `executeOperation` never
  * opens SSH/WSL, reads token files or touches the network itself: it plans,
- * gates and orchestrates, and only the session's `kv`/`sqld` channels and
- * the injected runner/fetcher produce live effects.
+ * gates and orchestrates, and only the session's `kv` channel and the
+ * injected runner/fetcher produce live effects.
  *
  * Every log line is controlled phase/version/status/count metadata. Child
  * and remote stdout/stderr, HTTP bodies, error stacks and raw argv are never
@@ -20,11 +21,11 @@
  * graceful SIGINT/SIGTERM interrupts.
  */
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, posix, resolve, sep } from "node:path";
+import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  EDGER_KEY_GROUPS,
   ENV_GROUPS,
   PrdError,
   type InstallFiles,
@@ -32,6 +33,7 @@ import {
   type OperationDependencies,
   type PrdArgs,
   type PrdCommand,
+  type PrdEnvName,
   type ProcessSpec,
   type ProductionSession,
 } from "./contracts";
@@ -39,18 +41,25 @@ import {
   adminEndpoint,
   assertSemver,
   loadWranglerEnv,
-  manifestEnvKeys,
-  manifestSecretNames,
   parseAdminUrl,
+  WORKERS,
 } from "../edger-install";
+import {
+  assertProductionRequiredVars,
+  PRODUCTION_EXTRA_VAR_NAMES,
+  PRODUCTION_SECRET_NAMES,
+} from "../workers-package";
 import { releaseProblems } from "../../../../scripts/release-check.mjs";
 import { isPublicPricing } from "../../src/lib/pricing";
 import { safeChildEnvironment } from "./transport";
-import type { Client, Config } from "@libsql/client";
-import type { MigrateLibsqlResult } from "../migrate-libsql";
 
-/** The worker's health flags the smoke expects to be on in production. */
-const HEALTH_FLAGS = [
+/**
+ * Health flags the smoke requires, per environment. Staging has no AI,
+ * email or assistant service behind the workerd package (no AI binding,
+ * no Cloudflare email token, no AI gateway secret), so those flags are
+ * not required there; every other flag is required in both.
+ */
+const HEALTH_FLAGS_PRODUCTION = [
   "hasDb",
   "hasBucket",
   "hasEmail",
@@ -61,6 +70,17 @@ const HEALTH_FLAGS = [
   "hasExtensionOrigin",
   "hasAssistant",
 ] as const;
+const HEALTH_FLAGS_STAGING = [
+  "hasDb",
+  "hasBucket",
+  "hasStripe",
+  "hasStripeWebhook",
+  "hasAuthPepper",
+  "hasExtensionOrigin",
+] as const;
+function healthFlagsFor(env: PrdEnvName): readonly string[] {
+  return env === "production" ? HEALTH_FLAGS_PRODUCTION : HEALTH_FLAGS_STAGING;
+}
 
 /** Build + zip + upload headroom for the staged installer child. */
 const INSTALL_TIMEOUT_MS = 60 * 60 * 1000;
@@ -276,8 +296,6 @@ export async function executeOperation(args: PrdArgs, deps: OperationDependencie
         return await doSmoke(args, deps);
       case "promote":
         return await doPromote(args, deps);
-      case "migrate":
-        return await doMigrate(args, deps);
     }
     return 1; // unreachable: PrdCommand is a closed union
   } catch (error) {
@@ -312,14 +330,17 @@ function validateArgs(args: PrdArgs, platform: NodeJS.Platform): void {
   const required = (value: string | undefined, flag: string): void => {
     if (value === undefined || value === "") throw new PrdError(`${flag} is required`, 2);
   };
-  if (args.command === "install" || args.command === "migrate" || args.command === "promote") {
+  if (args.command === "install" || args.command === "promote") {
     assertVersion(args.version, "--version");
   }
-  if (args.command === "smoke" && args.version !== undefined) {
-    assertVersion(args.version, "--version");
+  if (args.command === "smoke" && args.expect !== undefined) {
+    assertVersion(args.expect, "--expect");
   }
-  if (args.command === "install" || args.command === "migrate") {
+  if (args.command === "install") {
     required(args.checkout, "--checkout");
+  }
+  if (args.command === "promote" && args.env === "production" && !args.stagingChecked) {
+    throw new PrdError("--staging-checked is required for a production promote", 2);
   }
   if (args.command === "install" && platform === "win32") {
     required(args.wslCheckout, "--wsl-checkout");
@@ -327,31 +348,6 @@ function validateArgs(args: PrdArgs, platform: NodeJS.Platform): void {
       throw new PrdError("--wsl-checkout must be a non-control absolute POSIX path", 2);
     }
   }
-  if (args.command === "migrate" && args.migrationsDir !== undefined && args.checkout !== undefined) {
-    resolveMigrationsDir(args.checkout, args.migrationsDir);
-  }
-}
-
-/**
- * Resolves `--migrations-dir` from `--checkout` and contains it there.
- * `realpathSync` follows symlinks/junctions, so a link that points outside
- * the checkout is refused before any session is opened. Relative paths
- * resolve against the checkout, never the process cwd.
- */
-function resolveMigrationsDir(checkout: string, migrationsDir: string): string {
-  const candidate = isAbsolute(migrationsDir) ? migrationsDir : join(checkout, migrationsDir);
-  let rootReal: string;
-  let dirReal: string;
-  try {
-    rootReal = realpathSync(checkout);
-    dirReal = realpathSync(candidate);
-  } catch {
-    throw new PrdError("--migrations-dir must resolve to a directory inside the --checkout", 2);
-  }
-  if (dirReal !== rootReal && !dirReal.startsWith(rootReal + sep)) {
-    throw new PrdError("--migrations-dir must resolve inside the --checkout", 2);
-  }
-  return dirReal;
 }
 
 function assertVersion(version: string | undefined, flag: string): void {
@@ -368,70 +364,85 @@ function logDryRun(args: PrdArgs, log: (message: string) => void): void {
     install: [
       "validate the release checkout",
       "open the production session",
-      "materialize the env from OpenBao",
+      "materialize the env from OpenBao (production) or wrangler.jsonc (staging)",
       "run the staged installer (no promote)",
     ],
-    smoke: ["open the production session", "run the GET-only health/pricing/agent-keys checks"],
-    promote: ["open the production session", "POST the one-shot promote"],
-    migrate: [
-      "validate the release checkout",
-      "open the production session with the sqld channel",
-      "apply the pending migrations",
+    smoke: ["open the production session", "run the GET-only health/pricing/agent-keys checks against the live version"],
+    promote: [
+      "read the current default version",
+      "POST the promote",
+      "smoke the live version with --expect",
+      "roll back to the previous version on smoke failure",
     ],
   };
   const phases = [...plan[args.command]];
   if (args.cronGuard) phases.push("run the explicit cron guard");
-  log(`dry-run ${args.command} ${args.version ?? "(active)"}: ${phases.join(" -> ")}`);
+  log(`dry-run ${args.command} ${args.version ?? args.expect ?? "(live)"}: ${phases.join(" -> ")}`);
 }
 
-/** The EdgeR control-plane key and admin origin, from the session's edger group. */
-async function readEdgerGroup(session: ProductionSession): Promise<{ apiKey: string; edgerUrl: string }> {
-  const edger = await session.kv("edger");
+/** The EdgeR control-plane key and admin origin, from the session's per-environment key group. */
+async function readEdgerGroup(session: ProductionSession, env: PrdEnvName): Promise<{ apiKey: string; edgerUrl: string }> {
+  const group = EDGER_KEY_GROUPS[env];
+  const edger = await session.kv(group);
   const apiKey = edger["EDGER_API_KEY"];
   if (typeof apiKey !== "string" || apiKey === "") {
-    throw new PrdError("the edger group has no EDGER_API_KEY");
+    throw new PrdError(`the ${group} group has no EDGER_API_KEY`);
   }
   const edgerUrl = edger["EDGER_URL"];
   if (typeof edgerUrl !== "string" || edgerUrl === "") {
-    throw new PrdError("the edger group has no EDGER_URL");
+    throw new PrdError(`the ${group} group has no EDGER_URL`);
   }
   parseAdminUrl(edgerUrl); // refuses malformed or credentialed admin URLs
   return { apiKey, edgerUrl };
 }
 
 /**
- * Builds the env-file material from the vault groups: the manifest-declared
- * names only (vault-only secrets and BYOK_MASTER_KEY refused, duplicates and
- * multi-line values refused), wrangler vars winning and staying out of the
- * file, and the mandatory DEPLOYMENT_ENV=production identity.
+ * Builds the env-file material from the vault groups: only the closed
+ * production extra list, with secret names skipped (their values already
+ * live in the EdgeR vault, never in the env file), wrangler vars winning
+ * and staying out of the file, duplicates and multi-line values refused.
+ * Staging takes `vars` only from `wrangler.jsonc`, so no group is read.
  */
 async function materializeInstall(
   session: ProductionSession,
   checkout: string,
+  env: PrdEnvName,
 ): Promise<InstallMaterial> {
-  const manifestKeys = manifestEnvKeys(checkout);
-  const vaultOnly = new Set(manifestSecretNames(checkout));
-  const wrangler = loadWranglerEnv(checkout, "production");
-  const env = new Map<string, string>([["DEPLOYMENT_ENV", "production"]]);
-  for (const group of ENV_GROUPS) {
-    const values = await session.kv(group);
-    for (const [name, raw] of Object.entries(values)) {
-      if (name === "BYOK_MASTER_KEY") {
-        throw new PrdError("BYOK_MASTER_KEY must not be read from the vault");
+  const wrangler = loadWranglerEnv(checkout, env);
+  const envMap = new Map<string, string>([["DEPLOYMENT_ENV", env]]);
+  if (env === "production") {
+    const secrets = PRODUCTION_SECRET_NAMES;
+    for (const group of ENV_GROUPS) {
+      const values = await session.kv(group);
+      for (const [name, raw] of Object.entries(values)) {
+        if (name === "BYOK_MASTER_KEY") {
+          throw new PrdError("BYOK_MASTER_KEY must not be read from the vault");
+        }
+        if (secrets.has(name)) continue; // in the EdgeR vault already
+        if (envMap.has(name)) throw new PrdError(`${name} appears in two groups`);
+        if (wrangler.vars[name] !== undefined) continue; // wrangler vars win
+        if (!PRODUCTION_EXTRA_VAR_NAMES.has(name)) {
+          // Undeclared metadata (non-string, or an empty string) is
+          // ignored; a name outside the closed lists with a value is
+          // refused, naming only the variable.
+          if (typeof raw === "string" && raw !== "") throw new PrdError(`unknown variable: ${name}`);
+          continue;
+        }
+        if (typeof raw !== "string") throw new PrdError(`${name} is not a string value`);
+        if (CONTROL_CHARS.test(raw)) throw new PrdError(`${name} has an invalid value`);
+        envMap.set(name, raw);
       }
-      if (vaultOnly.has(name)) {
-        throw new PrdError(`${name} is a vault secret; it must not go to the env file`);
-      }
-      if (!manifestKeys.includes(name)) continue; // undeclared metadata is ignored, any type
-      if (env.has(name)) throw new PrdError(`${name} appears in two groups`);
-      if (wrangler.vars[name] !== undefined) continue; // wrangler vars win, before value checks
-      if (typeof raw !== "string") throw new PrdError(`${name} is not a string value`);
-      if (CONTROL_CHARS.test(raw)) throw new PrdError(`${name} has an invalid value`);
-      env.set(name, raw);
+    }
+    // Required production vars fail before the staged installer (and its
+    // build) runs, naming only the missing variable.
+    try {
+      assertProductionRequiredVars({ ...wrangler.vars, ...Object.fromEntries(envMap) });
+    } catch (error) {
+      throw new PrdError(error instanceof Error ? error.message : "missing required var");
     }
   }
-  const { apiKey, edgerUrl } = await readEdgerGroup(session);
-  return { env: Object.fromEntries(env), apiKey, edgerUrl };
+  const { apiKey, edgerUrl } = await readEdgerGroup(session, env);
+  return { env: Object.fromEntries(envMap), apiKey, edgerUrl };
 }
 
 interface InstallMaterial {
@@ -441,13 +452,13 @@ interface InstallMaterial {
 }
 
 /** The existing installer's staged-only argument list (secret paths only as file paths). */
-function stagedInstallerArgs(material: InstallMaterial, version: string, noBuild: boolean, files: InstallFiles): string[] {
+function stagedInstallerArgs(material: InstallMaterial, env: PrdEnvName, version: string, noBuild: boolean, files: InstallFiles): string[] {
   const args = [
     "scripts/edger-install.ts",
     "--url",
     material.edgerUrl,
     "--env",
-    "production",
+    env,
     "--env-file",
     files.envFile,
     "--api-key-file",
@@ -474,9 +485,9 @@ async function doInstall(args: PrdArgs, deps: OperationDependencies): Promise<nu
   // travels to the receiver through the stdin payload only.
   const expectedCommit = await check(checkout, version);
   deps.log(`release checkout verified ${version} at ${expectedCommit}`);
-  const session = await deps.openSession(false);
+  const session = await deps.openSession();
   try {
-    const material = await materializeInstall(session, checkout);
+    const material = await materializeInstall(session, checkout, args.env);
     if (deps.platform === "win32") {
       return await installViaWsl(args, material, expectedCommit, deps, session.config.wslDistro);
     }
@@ -486,7 +497,7 @@ async function doInstall(args: PrdArgs, deps: OperationDependencies): Promise<nu
         // (process.execPath), never a PATH lookup by the name `bun`: an
         // operator whose bun is only $HOME/.bun/bin/bun must not hit ENOENT.
         command: process.execPath,
-        args: stagedInstallerArgs(material, version, args.noBuild, files),
+        args: stagedInstallerArgs(material, args.env, version, args.noBuild, files),
         cwd: posix.join(checkout, "apps/server"),
         timeoutMs: INSTALL_TIMEOUT_MS,
       };
@@ -534,6 +545,7 @@ async function installViaWsl(
     noBuild: args.noBuild,
     env: material.env,
     apiKey: material.apiKey,
+    envName: args.env,
   };
   const run = await deps.runner.run({
     command: "wsl.exe",
@@ -570,188 +582,358 @@ function wslDistroArgs(wslDistro: string | undefined): string[] {
   return ["--distribution", wslDistro];
 }
 
+/** Waits `ms` through the injected sleep, ending early on abort. */
+async function sleepFor(deps: OperationDependencies, ms: number): Promise<void> {
+  if (deps.signal?.aborted) throw new Error("aborted");
+  await (deps.sleep ?? ((wait: number) => new Promise<void>((resolve) => setTimeout(resolve, wait))))(ms);
+  if (deps.signal?.aborted) throw new Error("aborted");
+}
+
+/**
+ * Waits for `/api/health` to answer the expected version, retrying only
+ * on 503 and 409 (the app is still opening its data), every 2 s for at
+ * most 120 s total. Any other failure is not retried. Used only after a promote
+ * (and after a rollback); a standalone smoke makes a single attempt.
+ */
+async function waitForHealth(
+  invoke: (path: string) => Promise<Response>,
+  expect: string | undefined,
+  deps: OperationDependencies,
+): Promise<{ health: Record<string, unknown>; healthVersion: string }> {
+  const now = deps.now ?? Date.now;
+  const deadline = now() + 120_000;
+  let response = await invoke("/api/health");
+  for (;;) {
+    if (response.status === 200) {
+      const health = parseJsonObject(await response.text());
+      const version = health["version"];
+      if (typeof version !== "string" || version === "") throw new PrdError("health has no version");
+      let healthVersion: string;
+      try {
+        healthVersion = assertSemver(version);
+      } catch {
+        throw new PrdError("health version is not a semver");
+      }
+      if (expect === undefined || healthVersion === expect) return { health, healthVersion };
+      // EdgeR moves the default before it answers the promote, so another
+      // version here is a wrong package, and waiting would keep it live.
+      throw new PrdError("health version does not match --expect");
+    }
+    if (response.status === 503 || response.status === 409) {
+      if (now() >= deadline) throw new PrdError(`health check failed (HTTP ${response.status})`);
+      await sleepFor(deps, 2000);
+      response = await invoke("/api/health");
+      continue;
+    }
+    throw new PrdError(`health check failed (HTTP ${response.status})`);
+  }
+}
+
 async function doSmoke(args: PrdArgs, deps: OperationDependencies): Promise<number> {
-  const session = await deps.openSession(false);
+  const session = await deps.openSession();
   try {
-    const { apiKey, edgerUrl } = await readEdgerGroup(session);
-    const fetcher = deps.fetcher ?? fetch;
-    const base = adminEndpoint(edgerUrl, "/api/admin/workers/pinar/invoke");
-    const pinned: Record<string, string> = args.version ? { "x-edger-worker-version": args.version } : {};
-    const invoke = async (
-      path: string,
-      extra: Record<string, string> = {},
-      method: "GET" | "POST" = "GET",
-    ): Promise<Response> => {
-      return fetcher(base + path, {
-        method,
-        headers: { "x-edger-control-authorization": `Bearer ${apiKey}`, ...pinned, ...extra },
-        redirect: "manual",
-        signal: withTimeout(deps.signal, HTTP_TIMEOUT_MS),
-      });
-    };
-
-    const healthRes = await invoke("/api/health");
-    if (healthRes.status !== 200) throw new PrdError(`health check failed (HTTP ${healthRes.status})`);
-    const health = parseJsonObject(await healthRes.text());
-    if (health["service"] !== "pinar") throw new PrdError("health service is not pinar");
-    if (health["ok"] !== true) throw new PrdError("health ok is not true");
-    const version = health["version"];
-    if (typeof version !== "string" || version === "") throw new PrdError("health has no version");
-    let healthVersion: string;
-    try {
-      healthVersion = assertSemver(version);
-    } catch {
-      // An unexpected version is never echoed; it is only validated.
-      throw new PrdError("health version is not a semver");
-    }
-    if (args.version && healthVersion !== args.version) {
-      throw new PrdError("health version does not match the requested version");
-    }
-    for (const flag of HEALTH_FLAGS) {
-      if (health[flag] !== true) throw new PrdError(`health flag ${flag} is not true`);
-    }
-
-    const page = await invoke("/pricing");
-    if (page.status !== 200) throw new PrdError(`pricing page failed (HTTP ${page.status})`);
-    await page.text(); // drained, never logged
-
-    // One real GET /api/pricing, without any cf-ipcountry spoof: the ingress
-    // resolves the caller's country itself (request.cf.country wins over a
-    // caller header), so a spoofed header no longer selects the price — the
-    // old per-country spoof asserted the opposite of the security control
-    // and failed on a healthy BR-egressed deployment. This proves live
-    // schema + self-consistency (the reported country matches the currency
-    // and the regional flag), not two geographic egresses; the
-    // BR/US/XX/T1→currency mapping stays covered by the server unit tests.
-    const pricingRes = await invoke("/api/pricing");
-    if (pricingRes.status !== 200) throw new PrdError(`pricing failed (HTTP ${pricingRes.status})`);
-    const pricing = parseJsonObject(await pricingRes.text());
-    if (!isPublicPricing(pricing)) throw new PrdError("pricing payload is not a valid public pricing document");
-    // The reported country is untrusted text: it is compared, never echoed.
-    const regional = pricing.country === "BR";
-    if (pricing.currency !== (regional ? "BRL" : "USD")) {
-      throw new PrdError("pricing currency is not consistent with the reported country");
-    }
-    if (pricing.regional !== regional) {
-      throw new PrdError("pricing regional flag is not consistent with the reported country");
-    }
-
-    // Only plain closed versions have a required release page; prerelease and
-    // build tags have none by contract.
-    if (args.version && CLOSED_SEMVER.test(args.version)) {
-      const release = await invoke(`/releases/v${args.version}`);
-      if (release.status !== 200) {
-        throw new PrdError(`release page v${args.version} missing (HTTP ${release.status})`);
-      }
-      await release.text();
-    }
-
-    const keys = await invoke("/api/agent-keys");
-    if (keys.status !== 401) {
-      throw new PrdError(`agent-keys answered ${keys.status}; expected 401`);
-    }
-    await keys.text();
-
-    // GET-only by default; the forged cron POST is explicit-only.
-    if (args.cronGuard) {
-      const cron = await invoke("/_internal/cron/daily", { "x-edger-internal": "true" }, "POST");
-      if (cron.status !== 403) {
-        throw new PrdError(`cron guard answered ${cron.status}; expected 403`);
-      }
-      await cron.text();
-      deps.log("cron guard: forged POST /_internal/cron/daily refused (403)");
-    }
-
-    deps.log(`smoke ok: ${session.redact(healthVersion)}`);
-    return 0;
-  } finally {
-    await session.close();
-  }
-}
-
-async function doPromote(args: PrdArgs, deps: OperationDependencies): Promise<number> {
-  const version = args.version!;
-  const session = await deps.openSession(false);
-  try {
-    const { apiKey, edgerUrl } = await readEdgerGroup(session);
-    const url = new URL(adminEndpoint(edgerUrl, "/api/admin/workers/pinar/promote"));
-    url.searchParams.set("version", version);
-    // One-shot: the previous installed version is the rollback; never retry.
-    // The body is drained but never parsed or logged: a failure prints the
-    // controlled phase text and the numeric status only.
-    const response = await (deps.fetcher ?? fetch)(url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${apiKey}` },
-      redirect: "manual",
-      signal: withTimeout(deps.signal, HTTP_TIMEOUT_MS),
-    });
-    await response.text(); // drained, never read or logged
-    if (response.status !== 200) throw new PrdError(`promote failed: ${response.status}`);
-    deps.log(`promoted ${version} (previous installed version remains the rollback)`);
-    return 0;
-  } finally {
-    await session.close();
-  }
-}
-
-async function doMigrate(args: PrdArgs, deps: OperationDependencies): Promise<number> {
-  const version = args.version!;
-  const checkout = args.checkout!;
-  const check = deps.checkRelease ?? checkReleaseCheckout;
-  const expectedCommit = await check(checkout, version);
-  deps.log(`release checkout verified ${version} at ${expectedCommit}`);
-  const session = await deps.openSession(true);
-  try {
-    const database = await session.kv("database");
-    const authToken = database["DATABASE_AUTH_TOKEN"];
-    if (typeof authToken !== "string" || authToken === "") {
-      throw new PrdError("the database group has no DATABASE_AUTH_TOKEN");
-    }
-    const sqld = session.sqld;
-    if (!sqld) throw new PrdError("the production session has no sqld channel");
-    const migrationsDir =
-      args.migrationsDir !== undefined
-        ? resolveMigrationsDir(checkout, args.migrationsDir)
-        : join(checkout, "apps/server", "migrations");
-    // The default HTTP client module is imported only when no createClient
-    // is injected. The Host-preserving fetcher comes from the session
-    // (see createSqldFetch in the transport layer); no token handoff.
-    const createClient: NonNullable<OperationDependencies["createClient"]> =
-      deps.createClient ??
-      (async (config: Config): Promise<Client> => (await import("@libsql/client/http")).createClient(config));
-    const client = await createClient({ url: sqld.url, authToken, fetch: sqld.fetcher });
-    try {
-      const result = await runMigrate(client, migrationsDir, deps);
-      deps.log(`migrate ${result.applied.length} applied, ${result.alreadyApplied.length} already applied`);
-      return 0;
-    } finally {
-      client.close();
-    }
+    return await smokeIn(session, args, deps, false);
   } finally {
     await session.close();
   }
 }
 
 /**
- * Runs the migration through the tool's own helper (or the injected test
- * double): SQL execution, history and transactions stay owned by
- * `apps/server/scripts/migrate-libsql.ts` of the tool; the checkout only
- * supplies the migration files as data, never the code that applies them.
- * The helper's own log lines are never forwarded: raw SQL/JSON/URI text
- * would leak; the controlled applied/already-applied counts are logged by
- * the caller.
+ * The checks of `smoke` in an open session. `promote` runs them in its own
+ * session: opening a second one could fail for a reason that says nothing
+ * about the new version, and would roll back a good one.
  */
-async function runMigrate(
-  client: Client,
-  migrationsDir: string,
+async function smokeIn(
+  session: ProductionSession,
+  args: PrdArgs,
   deps: OperationDependencies,
-): Promise<MigrateLibsqlResult> {
-  const log = () => undefined;
-  if (deps.migrate) return deps.migrate(client, migrationsDir, { log });
-  // The tool's own helper, imported lazily so help and dry-run stay free of
-  // the libSQL client dependency.
-  const helper = await import("../migrate-libsql");
-  return helper.migrateLibsql(client, migrationsDir, { log });
+  waitForHealthMode: boolean,
+): Promise<number> {
+  const { apiKey, edgerUrl } = await readEdgerGroup(session, args.env);
+  const fetcher = deps.fetcher ?? fetch;
+  const base = adminEndpoint(
+    edgerUrl,
+    `/api/admin/workers/${encodeURIComponent(WORKERS[args.env].name)}/invoke`,
+  );
+  const invoke = async (
+    path: string,
+    extra: Record<string, string> = {},
+    method: "GET" | "POST" = "GET",
+  ): Promise<Response> => {
+    return fetcher(base + path, {
+      method,
+      headers: { "x-edger-control-authorization": `Bearer ${apiKey}`, ...extra },
+      redirect: "manual",
+      signal: withTimeout(deps.signal, HTTP_TIMEOUT_MS),
+    });
+  };
+
+  let health: Record<string, unknown>;
+  let healthVersion: string;
+  if (waitForHealthMode) {
+    const waited = await waitForHealth(invoke, args.expect, deps);
+    health = waited.health;
+    healthVersion = waited.healthVersion;
+  } else {
+    const healthRes = await invoke("/api/health");
+    if (healthRes.status !== 200) throw new PrdError(`health check failed (HTTP ${healthRes.status})`);
+    health = parseJsonObject(await healthRes.text());
+    if (health["service"] !== "pinar") throw new PrdError("health service is not pinar");
+    if (health["ok"] !== true) throw new PrdError("health ok is not true");
+    const version = health["version"];
+    if (typeof version !== "string" || version === "") throw new PrdError("health has no version");
+    try {
+      healthVersion = assertSemver(version);
+    } catch {
+      // An unexpected version is never echoed; it is only validated.
+      throw new PrdError("health version is not a semver");
+    }
+    if (args.expect && healthVersion !== args.expect) {
+      throw new PrdError("health version does not match --expect");
+    }
+  }
+  if (health["service"] !== "pinar") throw new PrdError("health service is not pinar");
+  if (health["ok"] !== true) throw new PrdError("health ok is not true");
+  for (const flag of healthFlagsFor(args.env)) {
+    if (health[flag] !== true) throw new PrdError(`health flag ${flag} is not true`);
+  }
+
+  const page = await invoke("/pricing");
+  if (page.status !== 200) throw new PrdError(`pricing page failed (HTTP ${page.status})`);
+  await page.text(); // drained, never logged
+
+  // One real GET /api/pricing, without any cf-ipcountry spoof: the ingress
+  // resolves the caller's country itself (request.cf.country wins over a
+  // caller header), so a spoofed header no longer selects the price — the
+  // old per-country spoof asserted the opposite of the security control
+  // and failed on a healthy BR-egressed deployment. This proves live
+  // schema + self-consistency (the reported country matches the currency
+  // and the regional flag), not two geographic egresses; the
+  // BR/US/XX/T1→currency mapping stays covered by the server unit tests.
+  const pricingRes = await invoke("/api/pricing");
+  if (pricingRes.status !== 200) throw new PrdError(`pricing failed (HTTP ${pricingRes.status})`);
+  const pricing = parseJsonObject(await pricingRes.text());
+  if (!isPublicPricing(pricing)) throw new PrdError("pricing payload is not a valid public pricing document");
+  // The reported country is untrusted text: it is compared, never echoed.
+  const regional = pricing.country === "BR";
+  if (pricing.currency !== (regional ? "BRL" : "USD")) {
+    throw new PrdError("pricing currency is not consistent with the reported country");
+  }
+  if (pricing.regional !== regional) {
+    throw new PrdError("pricing regional flag is not consistent with the reported country");
+  }
+
+  // Only plain closed versions have a required release page; prerelease and
+  // build tags have none by contract.
+  if (args.expect && CLOSED_SEMVER.test(args.expect)) {
+    const release = await invoke(`/releases/v${args.expect}`);
+    if (release.status !== 200) {
+      throw new PrdError(`release page v${args.expect} missing (HTTP ${release.status})`);
+    }
+    await release.text();
+  }
+
+  const keys = await invoke("/api/agent-keys");
+  if (keys.status !== 401) {
+    throw new PrdError(`agent-keys answered ${keys.status}; expected 401`);
+  }
+  await keys.text();
+
+  // GET-only by default; the forged cron POST is explicit-only.
+  if (args.cronGuard) {
+    const cron = await invoke("/_internal/cron/daily", { "x-edger-internal": "true" }, "POST");
+    if (cron.status !== 403) {
+      throw new PrdError(`cron guard answered ${cron.status}; expected 403`);
+    }
+    await cron.text();
+    deps.log("cron guard: forged POST /_internal/cron/daily refused (403)");
+  }
+
+  deps.log(`smoke ok: ${session.redact(healthVersion)}`);
+  return 0;
+}
+
+/**
+ * The current default version from `GET /api/admin/workers`: the only
+ * accepted shape is `{"workers": [{name, version, defaultVersion, ...}]}`,
+ * one row per version, all rows of the worker sharing one
+ * `defaultVersion`. A missing `workers` array, an absent worker, or a
+ * `defaultVersion` that is neither `null` nor semver text is an error
+ * before any promote. `defaultVersion: null` means no previous version.
+ * Bodies are never echoed.
+ */
+function parseCurrentVersion(text: string, workerName: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new PrdError("current version response is not JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new PrdError("current version response is not a workers list");
+  }
+  const workers = (parsed as Record<string, unknown>)["workers"];
+  if (!Array.isArray(workers)) {
+    throw new PrdError("current version response has no workers list");
+  }
+  const rows: unknown[] = [];
+  for (const entry of workers) {
+    if (typeof entry === "object" && entry !== null && !Array.isArray(entry) && (entry as Record<string, unknown>)["name"] === workerName) {
+      rows.push(entry);
+    }
+  }
+  if (rows.length === 0) {
+    throw new PrdError(`current version response has no ${workerName} worker`);
+  }
+  const first = (rows[0] as Record<string, unknown>)["defaultVersion"];
+  for (const row of rows) {
+    const value = (row as Record<string, unknown>)["defaultVersion"];
+    if (value !== first) throw new PrdError(`current version response has conflicting defaultVersion for ${workerName}`);
+  }
+  if (first === null) return undefined;
+  if (typeof first !== "string") throw new PrdError(`current version response has no semver defaultVersion for ${workerName}`);
+  try {
+    return assertSemver(first);
+  } catch {
+    throw new PrdError(`current version response has no semver defaultVersion for ${workerName}`);
+  }
+}
+
+async function readCurrentVersion(
+  edgerUrl: string,
+  apiKey: string,
+  workerName: string,
+  deps: OperationDependencies,
+): Promise<string | undefined> {
+  const response = await (deps.fetcher ?? fetch)(adminEndpoint(edgerUrl, "/api/admin/workers"), {
+    headers: { authorization: `Bearer ${apiKey}` },
+    redirect: "manual",
+    signal: withTimeout(deps.signal, HTTP_TIMEOUT_MS),
+  });
+  const body = await response.text();
+  if (response.status !== 200) throw new PrdError(`current version check failed: ${response.status}`);
+  return parseCurrentVersion(body, workerName);
+}
+
+async function postPromoteVersion(
+  edgerUrl: string,
+  apiKey: string,
+  workerName: string,
+  version: string,
+  deps: OperationDependencies,
+): Promise<number> {
+  const url = new URL(adminEndpoint(edgerUrl, `/api/admin/workers/${encodeURIComponent(workerName)}/promote`));
+  url.searchParams.set("version", version);
+  const response = await (deps.fetcher ?? fetch)(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${apiKey}` },
+    redirect: "manual",
+    signal: withTimeout(deps.signal, HTTP_TIMEOUT_MS),
+  });
+  await response.text(); // drained, never read or logged
+  return response.status;
+}
+
+async function doPromote(args: PrdArgs, deps: OperationDependencies): Promise<number> {
+  const version = args.version!;
+  const workerName = WORKERS[args.env].name;
+  const session = await deps.openSession();
+  try {
+    const { apiKey, edgerUrl } = await readEdgerGroup(session, args.env);
+    const previous = await readCurrentVersion(edgerUrl, apiKey, workerName, deps);
+    const previousVersion = previous !== undefined && previous !== version ? previous : undefined;
+    const status = await postPromoteVersion(edgerUrl, apiKey, workerName, version, deps);
+    if (status !== 200) throw new PrdError(`promote failed: ${status}`);
+    let smokeOk = true;
+    try {
+      await smokeIn(
+        session,
+        {
+          command: "smoke",
+          env: args.env,
+          expect: version,
+          dryRun: false,
+          noBuild: false,
+          cronGuard: false,
+          stagingChecked: false,
+        },
+        deps,
+        true,
+      );
+    } catch (error) {
+      if (deps.signal?.aborted) {
+        deps.log(
+          `interrupted after promote: ${version} remained live without verification (previous: ${previousVersion ?? "none"})`,
+        );
+        throw error;
+      }
+      // Only controlled text says why: anything else may carry a body.
+      deps.log(error instanceof PrdError ? error.message : "smoke could not reach the version");
+      smokeOk = false;
+    }
+    if (smokeOk) {
+      deps.log(`promoted ${version} (${args.env})`);
+      return 0;
+    }
+    if (previousVersion === undefined) {
+      deps.log(
+        `smoke failed after promote: ${version} did not pass smoke; no previous version to roll back to`,
+      );
+      deps.log("migrations are not rolled back");
+      return 1;
+    }
+    let liveNow: string | undefined;
+    try {
+      liveNow = await readCurrentVersion(edgerUrl, apiKey, workerName, deps);
+    } catch {
+      deps.log(
+        `smoke failed after promote: ${version} did not pass smoke; the live version could not be confirmed; not rolling back to ${previousVersion}`,
+      );
+      deps.log("migrations are not rolled back");
+      return 1;
+    }
+    if (liveNow !== version) {
+      deps.log(
+        `smoke failed after promote: ${version} did not pass smoke; the live version changed; not rolling back to ${previousVersion}`,
+      );
+      deps.log("migrations are not rolled back");
+      return 1;
+    }
+    const rollbackStatus = await postPromoteVersion(edgerUrl, apiKey, workerName, previousVersion, deps);
+    if (rollbackStatus !== 200) {
+      deps.log(
+        `smoke failed after promote: ${version} did not pass smoke; rollback to ${previousVersion} failed: ${rollbackStatus}`,
+      );
+      deps.log("migrations are not rolled back");
+      return 1;
+    }
+    try {
+      const rollbackInvoke = (path: string): Promise<Response> =>
+        (deps.fetcher ?? fetch)(
+          adminEndpoint(
+            edgerUrl,
+            `/api/admin/workers/${encodeURIComponent(workerName)}/invoke`,
+          ) + path,
+          {
+            headers: { "x-edger-control-authorization": `Bearer ${apiKey}` },
+            redirect: "manual",
+            signal: withTimeout(deps.signal, HTTP_TIMEOUT_MS),
+          },
+        );
+      await waitForHealth(rollbackInvoke, undefined, deps);
+      deps.log(`rolled back to ${previousVersion}: health responded`);
+    } catch (error) {
+      if (deps.signal?.aborted) throw error;
+      deps.log(`rolled back to ${previousVersion}: health did not respond`);
+    }
+    deps.log(
+      `smoke failed after promote: ${version} did not pass smoke; rolled back to ${previousVersion}`,
+    );
+    deps.log("migrations are not rolled back");
+    return 1;
+  } finally {
+    await session.close();
+  }
 }
 
 function parseJsonObject(text: string): Record<string, unknown> {

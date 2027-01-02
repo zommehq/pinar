@@ -1,6 +1,6 @@
 /**
  * Entry point of the owner's portable production tool (install / smoke /
- * promote / migrate).
+ * promote).
  *
  * `parsePrdArgs` is a pure argv parser: it rejects unknown, duplicated,
  * irrelevant, empty, option-shaped and control-shaped input with controlled
@@ -30,18 +30,19 @@ import { executeOperation } from "./operations";
 import { withInstallFiles } from "./private-files";
 import { createProcessRunner, openProductionSession, readProductionConfig } from "./transport";
 
-const COMMANDS: PrdCommand[] = ["install", "smoke", "promote", "migrate"];
+const COMMANDS: PrdCommand[] = ["install", "smoke", "promote"];
 
-const OPTION_FLAGS = ["--version", "--checkout", "--wsl-checkout", "--migrations-dir"] as const;
+const OPTION_FLAGS = ["--version", "--expect", "--env", "--checkout", "--wsl-checkout"] as const;
 
 interface BooleanOption {
   flag: string;
-  key: "dryRun" | "noBuild" | "cronGuard";
+  key: "dryRun" | "noBuild" | "cronGuard" | "stagingChecked";
 }
 const BOOLEAN_OPTIONS: BooleanOption[] = [
   { flag: "--dry-run", key: "dryRun" },
   { flag: "--no-build", key: "noBuild" },
   { flag: "--cron-guard", key: "cronGuard" },
+  { flag: "--staging-checked", key: "stagingChecked" },
 ];
 
 interface Relevance {
@@ -49,16 +50,15 @@ interface Relevance {
   flags: string[];
 }
 const RELEVANT: Record<PrdCommand, Relevance> = {
-  install: { options: ["--version", "--checkout", "--wsl-checkout"], flags: ["--dry-run", "--no-build"] },
-  smoke: { options: ["--version"], flags: ["--dry-run", "--cron-guard"] },
-  promote: { options: ["--version"], flags: ["--dry-run"] },
-  migrate: { options: ["--version", "--checkout", "--migrations-dir"], flags: ["--dry-run"] },
+  install: { options: ["--version", "--checkout", "--wsl-checkout", "--env"], flags: ["--dry-run", "--no-build"] },
+  smoke: { options: ["--expect", "--env"], flags: ["--dry-run", "--cron-guard"] },
+  promote: { options: ["--version", "--env"], flags: ["--dry-run", "--staging-checked"] },
 };
 
 /** Relevance per command and platform: --wsl-checkout is install-on-Windows only. */
 function relevantFor(command: PrdCommand, platform: NodeJS.Platform): Relevance {
   if (command === "install" && platform !== "win32") {
-    return { options: ["--version", "--checkout"], flags: ["--dry-run", "--no-build"] };
+    return { options: ["--version", "--checkout", "--env"], flags: ["--dry-run", "--no-build"] };
   }
   return RELEVANT[command];
 }
@@ -71,20 +71,21 @@ const HELP = `pinar prd — production operations
 usage: bun apps/server/scripts/prd/cli.ts <command> [options]
 
 commands:
-  install   staged production install from a verified release checkout
-  smoke     GET-only health and behavior checks
-  promote   promote the staged version (one-shot; the previous version stays the rollback)
-  migrate   apply the pending database migrations
+  install   staged install from a verified release checkout
+  smoke     GET-only health and behavior checks against the live version
+  promote   promote the staged version, smoke it, and roll back on failure
 
 options:
-  --version <semver>      release version (required for install, promote and migrate; optional for smoke)
-  --checkout <path>       verified release checkout (required for install and migrate)
-  --wsl-checkout <posix>  existing Linux checkout inside WSL (required for install on Windows)
-  --migrations-dir <dir>  migrations directory inside the checkout (migrate only)
-  --no-build              reuse the staged build artifacts (install only)
-  --dry-run               print the operation plan and do nothing (all commands)
-  --cron-guard            run the explicit forged-cron guard (smoke only)
-  -h, --help              show this help
+  --env <production|staging>  target environment (default: production)
+  --version <semver>          release version (required for install and promote)
+  --expect <semver>           live version the smoke must report (smoke only)
+  --checkout <path>           verified release checkout (required for install)
+  --wsl-checkout <posix>      existing Linux checkout inside WSL (required for install on Windows)
+  --staging-checked           the version was tested on staging (required for production promote)
+  --no-build                  reuse the staged build artifacts (install only)
+  --dry-run                   print the operation plan and do nothing (all commands)
+  --cron-guard                run the explicit forged-cron guard (smoke only)
+  -h, --help                  show this help
 
 all options are validated before any session, process or network effect;
 help and dry-run work without any production environment.`;
@@ -98,23 +99,29 @@ function assignOption(args: PrdArgs, flag: (typeof OPTION_FLAGS)[number], value:
     case "--version":
       args.version = value;
       break;
+    case "--expect":
+      args.expect = value;
+      break;
+    case "--env":
+      if (value !== "production" && value !== "staging") {
+        throw new PrdError("--env must be production or staging", 2);
+      }
+      args.env = value;
+      break;
     case "--checkout":
       args.checkout = value;
       break;
     case "--wsl-checkout":
       args.wslCheckout = value;
       break;
-    case "--migrations-dir":
-      args.migrationsDir = value;
-      break;
   }
 }
 
-function assertVersion(version: string): void {
+function assertVersion(value: string, flag: string): void {
   try {
-    assertSemver(version);
+    assertSemver(value);
   } catch {
-    throw new PrdError("--version must be a semver", 2);
+    throw new PrdError(`${flag} must be a semver`, 2);
   }
 }
 
@@ -127,10 +134,16 @@ export function parsePrdArgs(argv: readonly string[], platform: NodeJS.Platform 
   if (argv.length === 0 || argv[0] === "help" || argv.includes("--help") || argv.includes("-h")) {
     return { help: true };
   }
+  if (argv[0] === "migrate") {
+    throw new PrdError(
+      "migrate is no longer a command: EdgeR applies migrations/ on the first start of a version",
+      2,
+    );
+  }
   const command = COMMANDS.find((entry) => entry === argv[0]);
   if (command === undefined) throw new PrdError("command is not allowed", 2);
   const relevant = relevantFor(command, platform);
-  const args: PrdArgs = { command, dryRun: false, noBuild: false, cronGuard: false };
+  const args: PrdArgs = { command, env: "production", dryRun: false, noBuild: false, cronGuard: false, stagingChecked: false };
   const taken = new Set<string>();
   for (let i = 1; i < argv.length; i += 1) {
     const token = argv[i];
@@ -159,14 +172,16 @@ export function parsePrdArgs(argv: readonly string[], platform: NodeJS.Platform 
     }
     throw new PrdError("unknown option", 2);
   }
-  if ((command === "install" || command === "migrate" || command === "promote") && args.version === undefined) {
+  if ((command === "install" || command === "promote") && args.version === undefined) {
     throw new PrdError("--version is required", 2);
   }
-  if (args.version !== undefined) {
-    assertVersion(args.version);
-  }
-  if ((command === "install" || command === "migrate") && args.checkout === undefined) {
+  if (args.version !== undefined) assertVersion(args.version, "--version");
+  if (args.expect !== undefined) assertVersion(args.expect, "--expect");
+  if (command === "install" && args.checkout === undefined) {
     throw new PrdError("--checkout is required", 2);
+  }
+  if (command === "promote" && args.env === "production" && !args.stagingChecked) {
+    throw new PrdError("--staging-checked is required for a production promote", 2);
   }
   if (command === "install" && platform === "win32") {
     if (args.wslCheckout === undefined) throw new PrdError("--wsl-checkout is required", 2);
@@ -183,20 +198,19 @@ export function parsePrdArgs(argv: readonly string[], platform: NodeJS.Platform 
  * session. A dry-run never calls this, so it never reads the env, opens a
  * process or fetches anything.
  */
-async function lazyOpenSession(env: NodeJS.ProcessEnv, deps: CliDependencies, sqld: boolean): Promise<ProductionSession> {
+async function lazyOpenSession(env: NodeJS.ProcessEnv, deps: CliDependencies): Promise<ProductionSession> {
   const config = readProductionConfig(env);
   return openProductionSession(config, {
     runner: deps.runner ?? createProcessRunner(env),
     ...(deps.fetcher !== undefined ? { fetcher: deps.fetcher } : {}),
     ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
-    sqld,
   });
 }
 
 function buildOperationDependencies(deps: CliDependencies, log: (message: string) => void): OperationDependencies {
   const env = deps.env ?? process.env;
   return {
-    openSession: deps.openSession ?? ((sqld: boolean): Promise<ProductionSession> => lazyOpenSession(env, deps, sqld)),
+    openSession: deps.openSession ?? (() => lazyOpenSession(env, deps)),
     runner: deps.runner ?? createProcessRunner(env),
     withFiles: deps.withFiles ?? withInstallFiles,
     platform: deps.platform ?? process.platform,
@@ -204,14 +218,14 @@ function buildOperationDependencies(deps: CliDependencies, log: (message: string
     ...(deps.fetcher !== undefined ? { fetcher: deps.fetcher } : {}),
     ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
     ...(deps.checkRelease !== undefined ? { checkRelease: deps.checkRelease } : {}),
-    ...(deps.createClient !== undefined ? { createClient: deps.createClient } : {}),
-    ...(deps.migrate !== undefined ? { migrate: deps.migrate } : {}),
+    ...(deps.sleep !== undefined ? { sleep: deps.sleep } : {}),
+    ...(deps.now !== undefined ? { now: deps.now } : {}),
   };
 }
 
 /**
  * Runs one production operation and returns the exit code instead of
- * exiting: 0 ok, 1 failure, 2 usage error, 130/143/129 graceful interrupts.
+ * exiting: 0 ok, 1 failure, 2 usage/config error, 130/143/129 graceful interrupts.
  * Registers no global listeners; the injected `signal` is the only abort
  * channel (main owns SIGINT/SIGTERM/SIGHUP). Controlled messages reach the
  * raw stacks, HTTP bodies, child output and argv never do.

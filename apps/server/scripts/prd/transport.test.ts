@@ -27,7 +27,6 @@ import {
   READINESS_ATTEMPTS,
   TUNNEL_TIMEOUT_MS,
   createProcessRunner,
-  createSqldFetch,
   defaultCheckPortFree,
   openProductionSession,
   readProductionConfig,
@@ -37,19 +36,13 @@ import {
 } from "./transport";
 
 const TOKEN = "fixture-bao-token-000000000000000000000000";
-const API_KEY = "fixture-edger-key-000000000000000000";
 
 function validConfig(): ProductionConfig {
   return {
     nodeHost: "prod-node.example",
-    sqldNodeHost: "prod-node.example",
     baoAddress: "http://10.0.0.10:8200",
     tokenFile: "/run/secrets/bao.token",
     baoPort: 18200,
-    sqldPort: 18433,
-    sqldNamespace: "edger",
-    sqldService: "pinar-prd",
-    sqldHost: "pinar-prd.localhost",
   };
 }
 
@@ -153,7 +146,7 @@ function open(
   config: ProductionConfig,
   runner: FakeRunner,
   fetcher: FakeFetch,
-  options: { sleeps?: number[]; signal?: AbortSignal; sqld?: boolean; checkPortFree?: CheckPortFree } = {},
+  options: { sleeps?: number[]; signal?: AbortSignal; checkPortFree?: CheckPortFree } = {},
 ): Promise<ProductionSession> {
   // The tests must not depend on the machine's ports: the default port
   // check is replaced by a fixture unless a test asks for the real
@@ -167,7 +160,6 @@ function open(
     checkPortFree: options.checkPortFree ?? (async () => true),
   };
   if (options.signal !== undefined) sessionOptions.signal = options.signal;
-  if (options.sqld !== undefined) sessionOptions.sqld = options.sqld;
   return openProductionSession(config, sessionOptions);
 }
 
@@ -179,77 +171,18 @@ describe("readProductionConfig", () => {
     assert.deepEqual(config, validConfig());
   });
 
-  test("sqldNodeHost: defaults to the validated nodeHost", () => {
-    // Mutation captured: removing the resolved nodeHost fallback.
-    const config = readProductionConfig(validEnv());
-    assert.equal(config.sqldNodeHost, config.nodeHost);
-  });
 
-  test("sqldNodeHost: explicit destination preserves the Bao node", () => {
-    // Mutation captured: ignoring PINAR_SQLD_NODE_HOST.
-    const config = readProductionConfig(validEnv({ PINAR_SQLD_NODE_HOST: "sqld-node.example" }));
-    assert.equal(config.sqldNodeHost, "sqld-node.example");
-    assert.equal(config.nodeHost, "prod-node.example");
-  });
 
-  test("sqldNodeHost: empty, option-like, injection-shaped and control values are rejected", () => {
-    // Mutation captured: removing PINAR_SQLD_NODE_HOST validation.
-    const hostile = [
-      "",
-      "-",
-      "-o",
-      "root@",
-      "@host",
-      "roo t@host",
-      "root@host with space",
-      "root@host.example; rm -rf /",
-      "root@host.example$(reboot)",
-      "root@host:2222",
-      "root@host\n",
-      "root@host\r",
-      "root@ho st",
-      "root@-bad",
-      "root@host..x",
-      "root@host\n\x00x",
-    ];
-    for (const value of hostile) {
-      assert.throws(
-        () => readProductionConfig(validEnv({ PINAR_SQLD_NODE_HOST: value })),
-        (error: unknown) => {
-          assert.ok(error instanceof PrdError);
-          assert.ok(error.message.startsWith("PINAR_SQLD_NODE_HOST "));
-          const expected = value === ""
-            ? "PINAR_SQLD_NODE_HOST must not be empty"
-            : "PINAR_SQLD_NODE_HOST must be a plain SSH destination (host or user@host)";
-          // Exact controlled text also covers inputs such as "@host", which
-          // already occur in the fixed expectation's "user@host" example.
-          assert.equal(error.message, expected);
-          if (value !== "" && !expected.includes(value)) assert.ok(!error.message.includes(value));
-          return true;
-        },
-      );
-    }
-  });
 
   test("options: explicit ports, namespace, service, host, kubeconfig and distro", () => {
     const config = readProductionConfig(
       validEnv({
         PINAR_BAO_FORWARD_PORT: "19000",
         PINAR_BAO_TOKEN_FILE: "/home/op/.token",
-        PINAR_KUBECONFIG: "/etc/rancher/k3s/k3s.yaml",
-        PINAR_SQLD_FORWARD_PORT: "19001",
-        PINAR_SQLD_HOST: "db.pinar-prd.localhost",
-        PINAR_SQLD_NAMESPACE: "prod",
-        PINAR_SQLD_SERVICE: "pinar-db",
         PINAR_WSL_DISTRO: "Ubuntu-22.04",
       }),
     );
     assert.equal(config.baoPort, 19000);
-    assert.equal(config.sqldPort, 19001);
-    assert.equal(config.sqldNamespace, "prod");
-    assert.equal(config.sqldService, "pinar-db");
-    assert.equal(config.sqldHost, "db.pinar-prd.localhost");
-    assert.equal(config.kubeconfig, "/etc/rancher/k3s/k3s.yaml");
     assert.equal(config.wslDistro, "Ubuntu-22.04");
   });
 
@@ -338,10 +271,6 @@ describe("readProductionConfig", () => {
         `expected ${JSON.stringify(value)} to be rejected`,
       );
     }
-    assert.throws(
-      () => readProductionConfig(validEnv({ PINAR_KUBECONFIG: "relative/kubeconfig" })),
-      PrdError,
-    );
   });
 
   test("ports: below/above range, non-integer, forbidden band and duplicates are rejected", () => {
@@ -353,7 +282,6 @@ describe("readProductionConfig", () => {
       ["PINAR_BAO_FORWARD_PORT", "18200.5"],
       ["PINAR_BAO_FORWARD_PORT", "-1"],
       ["PINAR_BAO_FORWARD_PORT", "abc"],
-      ["PINAR_SQLD_FORWARD_PORT", "17380"],
     ];
     for (const [name, value] of badPorts) {
       assert.throws(
@@ -362,38 +290,19 @@ describe("readProductionConfig", () => {
         `expected ${name}=${value} to be rejected`,
       );
     }
-    // Distinctness across the two forward ports.
-    assert.throws(
-      () =>
-        readProductionConfig(
-          validEnv({ PINAR_BAO_FORWARD_PORT: "18433", PINAR_SQLD_FORWARD_PORT: "18433" }),
-        ),
-      PrdError,
-    );
     // An explicit empty optional port is a usage error, not a silent default.
     assert.throws(() => readProductionConfig(validEnv({ PINAR_BAO_FORWARD_PORT: "" })), PrdError);
     // Just outside the forbidden band is fine.
     assert.doesNotThrow(() =>
-      readProductionConfig(validEnv({ PINAR_SQLD_FORWARD_PORT: "17385" })),
+      readProductionConfig(validEnv({ PINAR_BAO_FORWARD_PORT: "17385" })),
     );
     assert.doesNotThrow(() =>
-      readProductionConfig(validEnv({ PINAR_SQLD_FORWARD_PORT: "17372" })),
+      readProductionConfig(validEnv({ PINAR_BAO_FORWARD_PORT: "17372" })),
     );
   });
 
-  test("sqld labels/host and wsl distro: hostile shapes are rejected", () => {
+  test("wsl distro: hostile shapes are rejected", () => {
     const cases: Array<[string, string]> = [
-      ["PINAR_SQLD_NAMESPACE", "Edger"],
-      ["PINAR_SQLD_NAMESPACE", "edger_ns"],
-      ["PINAR_SQLD_NAMESPACE", "edger;rm"],
-      ["PINAR_SQLD_NAMESPACE", "a".repeat(64)],
-      ["PINAR_SQLD_SERVICE", "pinar-prd!"],
-      ["PINAR_SQLD_SERVICE", "pinar-prd\n"],
-      ["PINAR_SQLD_HOST", "pinar-prd.example.com"],
-      ["PINAR_SQLD_HOST", "localhost"],
-      ["PINAR_SQLD_HOST", "pinar-prd.localhost:8443"],
-      ["PINAR_SQLD_HOST", "PINAR-PRD.LOCALHOST"],
-      ["PINAR_SQLD_HOST", "pinar-prd.localhost.evil.com"],
       ["PINAR_WSL_DISTRO", "-distro"],
       ["PINAR_WSL_DISTRO", "- distro"],
       ["PINAR_WSL_DISTRO", "\u0000distro"],
@@ -655,269 +564,6 @@ describe("createProcessRunner (native, bounded local children)", () => {
   });
 });
 
-describe("createSqldFetch", () => {
-  function capturingFetch(calls: FetchCall[]): HttpFetcher {
-    return async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request =
-        typeof input === "string" || input instanceof URL ? new Request(input, init) : input;
-      const headers: Record<string, string> = {};
-      request.headers.forEach((value, key) => {
-        headers[key] = value;
-      });
-      let body: string | null = null;
-      if (request.body !== null) {
-        body = await request.clone().text();
-      }
-      calls.push({ body, headers, method: request.method, signal: request.signal, url: request.url });
-      return new Response("{}", { status: 200 });
-    };
-  }
-
-  test("a libsql-style Request is rewritten to loopback with the authority preserved", async () => {
-    const calls: FetchCall[] = [];
-    const { fetcher, url } = createSqldFetch("pinar-prd.localhost", 18433, capturingFetch(calls));
-    assert.equal(url, "http://pinar-prd.localhost:18433");
-    const outgoing = new Request("http://pinar-prd.localhost:18433/v2/pipeline", {
-      body: JSON.stringify({ requests: [{ type: "execute" }] }),
-      headers: { authorization: `Bearer ${API_KEY}`, "content-type": "application/json" },
-      method: "POST",
-    });
-    await fetcher(outgoing);
-    assert.equal(calls.length, 1);
-    const call = calls[0]!;
-    assert.equal(call.url, "http://127.0.0.1:18433/v2/pipeline");
-    assert.equal(call.headers?.["host"], "pinar-prd.localhost:18433");
-    assert.equal(call.headers?.["authorization"], `Bearer ${API_KEY}`);
-    assert.equal(call.headers?.["content-type"], "application/json");
-    assert.equal(call.body, JSON.stringify({ requests: [{ type: "execute" }] }));
-  });
-
-  test("string inputs keep method, query, headers and body; redirect is forced manual", async () => {
-    const calls: FetchCall[] = [];
-    const { fetcher } = createSqldFetch("pinar-prd.localhost", 18433, capturingFetch(calls));
-    await fetcher("http://pinar-prd.localhost:18433/v2/pipeline?verbose=true", {
-      body: "body-data-0000",
-      headers: { authorization: `Bearer ${API_KEY}` },
-      method: "POST",
-      redirect: "follow",
-    });
-    const call = calls[0]!;
-    assert.equal(call.url, "http://127.0.0.1:18433/v2/pipeline?verbose=true");
-    assert.equal(call.headers?.["host"], "pinar-prd.localhost:18433");
-    assert.equal(call.headers?.["authorization"], `Bearer ${API_KEY}`);
-    assert.equal(call.body, "body-data-0000");
-  });
-
-  test("unexpected target authorities are refused before the fetcher runs", async () => {
-    const calls: FetchCall[] = [];
-    const { fetcher } = createSqldFetch("pinar-prd.localhost", 18433, capturingFetch(calls));
-    const hostile = [
-      "http://127.0.0.1:18433/v2/pipeline",
-      "http://pinar-prd.localhost:9999/v2/pipeline",
-      "http://other-service.localhost:18433/v2/pipeline",
-      "https://pinar-prd.localhost:18433/v2/pipeline",
-      "http://pinar-prd.example.com:18433/v2/pipeline",
-    ];
-    for (const target of hostile) {
-      await assert.rejects(fetcher(target), (error: unknown) => {
-        assert.ok(error instanceof PrdError);
-        assert.match(error.message, /unexpected target authority/);
-        return true;
-      });
-    }
-    assert.equal(calls.length, 0, "the underlying fetcher must never see a refused target");
-  });
-
-  test("protocol-relative and backslash path targets are refused; percent-encoding stays on loopback", async () => {
-    const calls: FetchCall[] = [];
-    const { fetcher } = createSqldFetch("pinar-prd.localhost", 18433, capturingFetch(calls));
-    // `//host` paths are protocol-relative and a backslash normalizes to
-    // `/` in the http path: both would escape the loopback host in a
-    // relative-URL build.
-    for (const path of ["//attacker.example/v3/pipeline", "/\\attacker.example/v3/pipeline"]) {
-      await assert.rejects(fetcher(`http://pinar-prd.localhost:18433${path}`), (error: unknown) => {
-        assert.ok(error instanceof PrdError);
-        assert.match(error.message, /unexpected target authority/);
-        return true;
-      });
-    }
-    assert.equal(calls.length, 0, "the underlying fetcher must never see a refused target");
-    // Percent-encoding is opaque to the parser: the target stays on loopback.
-    await fetcher("http://pinar-prd.localhost:18433/%2F%2Fattacker.example/x");
-    assert.equal(calls[0]?.url, "http://127.0.0.1:18433/%2F%2Fattacker.example/x");
-    assert.equal(calls[0]?.headers?.["host"], "pinar-prd.localhost:18433");
-    // A normal path is rewritten to loopback exactly as before.
-    await fetcher("http://pinar-prd.localhost:18433/v2/pipeline?verbose=1");
-    assert.equal(calls[1]?.url, "http://127.0.0.1:18433/v2/pipeline?verbose=1");
-    assert.equal(calls[1]?.headers?.["host"], "pinar-prd.localhost:18433");
-  });
-
-  test("invalid host or port at creation is rejected", () => {
-    const fetcher: HttpFetcher = async () => new Response("", { status: 200 });
-    assert.throws(() => createSqldFetch("pinar-prd.example.com", 18433, fetcher), PrdError);
-    assert.throws(() => createSqldFetch("pinar-prd.localhost", 80, fetcher), PrdError);
-  });
-
-  test("abort signals propagate to the forwarded request", async () => {
-    const calls: FetchCall[] = [];
-    const controller = new AbortController();
-    const { fetcher } = createSqldFetch(
-      "pinar-prd.localhost",
-      18433,
-      capturingFetch(calls),
-      controller.signal,
-    );
-    await fetcher("http://pinar-prd.localhost:18433/v2/pipeline");
-    // A plain Request carries its own fresh signal, so the forwarded request
-    // gets the combined signal; aborting either one aborts the request.
-    assert.notEqual(calls[0]?.signal, undefined);
-    assert.equal(calls[0]?.signal?.aborted, false);
-    const outgoing = new Request("http://pinar-prd.localhost:18433/v2/pipeline", {
-      method: "POST",
-    });
-    await fetcher(outgoing);
-    assert.notEqual(calls[1]?.signal, undefined);
-    assert.equal(calls[1]?.signal?.aborted, false);
-    controller.abort();
-    assert.equal(calls[1]?.signal?.aborted, true, "aborting the session signal aborts the request");
-  });
-
-  test("Request input honors RequestInit overrides (method, body, headers, signal) like native fetch", async () => {
-    const calls: FetchCall[] = [];
-    const sessionController = new AbortController();
-    const requestController = new AbortController();
-    const { fetcher } = createSqldFetch(
-      "pinar-prd.localhost",
-      18433,
-      capturingFetch(calls),
-      sessionController.signal,
-    );
-    const outgoing = new Request("http://pinar-prd.localhost:18433/v2/pipeline", {
-      body: "original-body",
-      headers: { "content-type": "text/plain", "x-orig": "a" },
-      method: "POST",
-      signal: requestController.signal,
-    });
-    await fetcher(outgoing, { body: "override-body", headers: { "x-added": "c", "x-orig": "b" } });
-    const call = calls[0]!;
-    assert.equal(call.url, "http://127.0.0.1:18433/v2/pipeline");
-    assert.equal(call.headers?.["host"], "pinar-prd.localhost:18433");
-    assert.equal(call.headers?.["x-orig"], "b", "init header present");
-    assert.equal(call.headers?.["x-added"], "c", "init header present");
-    assert.equal(call.headers?.["content-type"], undefined, "init headers replace the request headers");
-    assert.equal(call.body, "override-body", "init body replaces the request body");
-    assert.equal(call.method, "POST");
-    assert.notEqual(call.signal, undefined);
-    requestController.abort();
-    assert.equal(call.signal?.aborted, true, "without init.signal the original request signal is kept");
-    // No init body: the original request body is preserved.
-    await fetcher(
-      new Request("http://pinar-prd.localhost:18433/v2/pipeline", { body: "kept-body", method: "POST" }),
-    );
-    assert.equal(calls[1]?.body, "kept-body");
-    // No init at all: the request passes through unchanged.
-    await fetcher(new Request("http://pinar-prd.localhost:18433/v2/pipeline?verbose=1", { method: "GET" }));
-    assert.equal(calls[2]?.url, "http://127.0.0.1:18433/v2/pipeline?verbose=1");
-    assert.equal(calls[2]?.method, "GET");
-    assert.equal(calls[2]?.body, null);
-    // init method overrides the request method.
-    await fetcher(new Request("http://pinar-prd.localhost:18433/v2/pipeline"), { body: "posted", method: "POST" });
-    assert.equal(calls[3]?.method, "POST");
-    assert.equal(calls[3]?.body, "posted");
-    sessionController.abort();
-    assert.equal(calls[3]?.signal?.aborted, true, "the session signal aborts the combined signal");
-  });
-
-  test("init headers REPLACE the request's headers, exactly like the native Request control", async () => {
-    const calls: FetchCall[] = [];
-    const { fetcher } = createSqldFetch("pinar-prd.localhost", 18433, capturingFetch(calls));
-    const outgoing = new Request("http://pinar-prd.localhost:18433/v2/pipeline", {
-      body: "original-body",
-      headers: { authorization: `Bearer ${API_KEY}`, "x-original": "old" },
-      method: "POST",
-    });
-    const init = { headers: { "x-replacement": "new" } };
-    await fetcher(outgoing, init);
-    const call = calls[0]!;
-    // Native control: what `new Request(input, init)` really does.
-    const nativeControl = new Request(outgoing, init);
-    const nativeHeaders: Record<string, string> = {};
-    nativeControl.headers.forEach((value, key) => {
-      nativeHeaders[key] = value;
-    });
-    for (const [key, value] of Object.entries(nativeHeaders)) {
-      assert.equal(call.headers?.[key], value, `the adapter must match the native control on ${key}`);
-    }
-    assert.equal(call.headers?.["x-replacement"], "new");
-    assert.equal(call.headers?.["authorization"], undefined, "unrepeated Authorization is discarded");
-    assert.equal(call.headers?.["x-original"], undefined, "unrepeated original header is discarded");
-    assert.equal(call.body, "original-body", "no init body: the original body is preserved");
-    assert.equal(call.method, "POST");
-  });
-
-  test("without init headers the request's own headers are preserved", async () => {
-    const calls: FetchCall[] = [];
-    const { fetcher } = createSqldFetch("pinar-prd.localhost", 18433, capturingFetch(calls));
-    const outgoing = new Request("http://pinar-prd.localhost:18433/v2/pipeline", {
-      body: "kept",
-      headers: { authorization: `Bearer ${API_KEY}`, "x-own": "kept" },
-      method: "POST",
-    });
-    await fetcher(outgoing, { method: "POST" });
-    const call = calls[0]!;
-    assert.equal(call.headers?.["authorization"], `Bearer ${API_KEY}`);
-    assert.equal(call.headers?.["x-own"], "kept");
-    assert.equal(call.body, "kept");
-  });
-
-  test("init.signal replaces the request's original signal, like native", async () => {
-    const calls: FetchCall[] = [];
-    const sessionController = new AbortController();
-    const { fetcher } = createSqldFetch(
-      "pinar-prd.localhost",
-      18433,
-      capturingFetch(calls),
-      sessionController.signal,
-    );
-    const originalController = new AbortController();
-    const initController = new AbortController();
-    const outgoing = new Request("http://pinar-prd.localhost:18433/v2/pipeline", {
-      method: "POST",
-      signal: originalController.signal,
-    });
-    await fetcher(outgoing, { signal: initController.signal });
-    const call = calls[0]!;
-    assert.notEqual(call.signal, undefined);
-    assert.equal(call.signal?.aborted, false);
-    originalController.abort();
-    assert.equal(call.signal?.aborted, false, "the replaced original signal no longer aborts the request");
-    initController.abort();
-    assert.equal(call.signal?.aborted, true, "init.signal aborts the request");
-    // The session signal keeps aborting the combined signal even when
-    // init carries its own signal.
-    const secondCalls: FetchCall[] = [];
-    const second = createSqldFetch("pinar-prd.localhost", 18433, capturingFetch(secondCalls), sessionController.signal);
-    await second.fetcher(
-      new Request("http://pinar-prd.localhost:18433/v2/pipeline", { method: "POST" }),
-      { signal: new AbortController().signal },
-    );
-    sessionController.abort();
-    assert.equal(secondCalls[0]?.signal?.aborted, true, "the session signal aborts the combined signal");
-  });
-
-  test("an already-aborted combined signal rejects before the backing fetcher runs", async () => {
-    const calls: FetchCall[] = [];
-    const controller = new AbortController();
-    controller.abort();
-    const { fetcher } = createSqldFetch("pinar-prd.localhost", 18433, capturingFetch(calls), controller.signal);
-    await assert.rejects(
-      fetcher(new Request("http://pinar-prd.localhost:18433/v2/pipeline", { body: "x", method: "POST" })),
-      /sqld fetch aborted/,
-    );
-    assert.equal(calls.length, 0, "the backing fetcher must never see an aborted request");
-  });
-});
-
 describe("openProductionSession", () => {
   const HEALTH = "http://127.0.0.1:18200/v1/sys/health";
 
@@ -945,16 +591,11 @@ describe("openProductionSession", () => {
   }
 
   test("hostile config is rejected before any runner or fetch effect", async () => {
-    // Mutation captured: removing sqldNodeHost revalidation before effects.
     const hostileConfigs: Array<[string, ProductionConfig]> = [
-      ["option sqld node host", { ...validConfig(), sqldNodeHost: "-oProxyCommand=x" }],
       ["shell node host", { ...validConfig(), nodeHost: "root@1.2.3.4; rm -rf /" }],
-      ["external sqld host", { ...validConfig(), sqldHost: "pinar-prd.example.com" }],
       ["bao address with path", { ...validConfig(), baoAddress: "http://10.0.0.10:8200/v1" }],
       ["forbidden port", { ...validConfig(), baoPort: 17380 }],
-      ["duplicate ports", { ...validConfig(), sqldPort: 18200 }],
       ["relative token file", { ...validConfig(), tokenFile: "relative/token" }],
-      ["injection namespace", { ...validConfig(), sqldNamespace: "edger;rm" }],
     ];
     for (const [label, config] of hostileConfigs) {
       const runner = new FakeRunner();
@@ -976,7 +617,7 @@ describe("openProductionSession", () => {
     const address = holder.address();
     assert.ok(address !== null && typeof address === "object", "the holder must own a port");
     try {
-      const config = { ...validConfig(), baoPort: address.port, sqldPort: 18433 };
+      const config = { ...validConfig(), baoPort: address.port };
       const runner = new FakeRunner();
       const fetcher = new FakeFetch();
       await assert.rejects(
@@ -1084,7 +725,6 @@ describe("openProductionSession", () => {
     );
     assert.equal(session.redact(`tok=${encodeURIComponent(TOKEN)}`), "tok=<redacted>");
 
-    assert.equal(session.sqld, undefined);
     // No sleeps on a first-attempt success.
     assert.deepEqual(sleeps, []);
     await session.close();
@@ -1094,7 +734,7 @@ describe("openProductionSession", () => {
   test("all allowed KV groups are readable and scoped to the production path", async () => {
     const runner = new FakeRunner();
     const fetcher = new FakeFetch();
-    const groups = [...ENV_GROUPS, "edger" as const];
+    const groups = [...ENV_GROUPS, "edger-workerd" as const, "edger-workerd-stg" as const];
     fetcher.respond = (url: string): FetchResponse => {
       if (url === HEALTH) return { body: "{}", status: 200 };
       const match = url.match(
@@ -1135,7 +775,7 @@ describe("openProductionSession", () => {
       if (url.endsWith("/storage")) return { body: '{"data":{"data":{"OK":"x"}}}', status: 200 };
       if (url.endsWith("/email")) return { body: '{"data":{"data":{"OK":"x"}}}', status: 200 };
       if (url.endsWith("/billing")) return { body: '{"data":{"data":{"OK":"x"}}}', status: 200 };
-      if (url.endsWith("/edger")) return { body: '{"data":{"data":{"EDGER_URL":"u"}}}', status: 200 };
+      if (url.endsWith("/edger-workerd") || url.endsWith("/edger-workerd-stg")) return { body: '{"data":{"data":{"EDGER_URL":"u"}}}', status: 200 };
       return { status: 404 };
     };
     const session = await open(validConfig(), runner, fetcher);
@@ -1160,7 +800,7 @@ describe("openProductionSession", () => {
     assert.equal((await session.kv("storage"))["OK"], "x");
     assert.equal((await session.kv("email"))["OK"], "x");
     assert.equal((await session.kv("billing"))["OK"], "x");
-    assert.equal((await session.kv("edger"))["EDGER_URL"], "u");
+    assert.equal((await session.kv("edger-workerd"))["EDGER_URL"], "u");
     await session.close();
   });
 
@@ -1169,7 +809,7 @@ describe("openProductionSession", () => {
     const fetcher = new FakeFetch();
     fetcher.respond = (url: string): FetchResponse => {
       if (url === HEALTH) return { body: "{}", status: 200 };
-      if (url.endsWith("/edger")) {
+      if (url.endsWith("/edger-workerd") || url.endsWith("/edger-workerd-stg")) {
         return {
           body: JSON.stringify({
             data: {
@@ -1191,7 +831,7 @@ describe("openProductionSession", () => {
       return { status: 404 };
     };
     const session = await open(validConfig(), runner, fetcher);
-    const values = await session.kv("edger");
+    const values = await session.kv("edger-workerd");
     // The non-string operator metadata is preserved verbatim.
     assert.deepStrictEqual(values, {
       EDGER_API_KEY: "fixture-edger-api-key",
@@ -1246,7 +886,7 @@ describe("openProductionSession", () => {
     const fetcher = new FakeFetch(() => ({ status: 500 }));
     const sleeps: number[] = [];
     await assert.rejects(
-      open(validConfig(), runner, fetcher, { sqld: true, sleeps }),
+      open(validConfig(), runner, fetcher, { sleeps }),
       (error: unknown) => {
         assert.ok(error instanceof PrdError);
         assert.match(error.message, /service readiness timed out/);
@@ -1258,35 +898,13 @@ describe("openProductionSession", () => {
     assert.equal(fetcher.calls.length, READINESS_ATTEMPTS);
     assert.equal(fetcher.calls.every((call) => call.url === HEALTH), true);
     assert.equal(sleeps.length, READINESS_ATTEMPTS - 1);
-    // Both owned children are stopped (reverse order; the fake records per child).
-    assert.equal(runner.started.length, 2);
-    assert.ok(runner.started[1]!.stopped);
+    // The owned child is stopped.
+    assert.equal(runner.started.length, 1);
     assert.ok(runner.started[0]!.stopped);
-    // The token was never read: no run spec.
-    assert.equal(runner.specs.length, 2, "only the two start specs, no token read");
+    // The token was never read: only the start spec.
+    assert.equal(runner.specs.length, 1, "only the start spec, no token read");
   });
 
-  test("sqld readiness failure after bao success: both children stopped, token never read", async () => {
-    const runner = new FakeRunner();
-    const fetcher = new FakeFetch();
-    fetcher.respond = (url: string): FetchResponse =>
-      url === HEALTH ? { body: "{}", status: 200 } : { status: 500 };
-    const sleeps: number[] = [];
-    await assert.rejects(
-      open(validConfig(), runner, fetcher, { sqld: true, sleeps }),
-      (error: unknown) => {
-        assert.ok(error instanceof PrdError);
-        assert.match(error.message, /service readiness timed out/);
-        return true;
-      },
-    );
-    // Bao succeeded on the first attempt; sqld exhausted its own attempts.
-    assert.equal(fetcher.calls.length, 1 + READINESS_ATTEMPTS);
-    assert.equal(sleeps.length, READINESS_ATTEMPTS - 1);
-    assert.ok(runner.started[1]!.stopped);
-    assert.ok(runner.started[0]!.stopped);
-    assert.equal(runner.specs.length, 2, "no token read after a partial setup failure");
-  });
 
   test("abort during readiness stops the owned children", async () => {
     const runner = new FakeRunner();
@@ -1304,91 +922,8 @@ describe("openProductionSession", () => {
     assert.ok(runner.started[0]!.stopped);
   });
 
-  test("sqld: owned kubectl forward argv, readiness and a scoped client URL", async () => {
-    const runner = new FakeRunner();
-    const fetcher = new FakeFetch();
-    fetcher.respond = (url: string): FetchResponse => {
-      if (url === HEALTH) return { body: "{}", status: 200 };
-      if (url === "http://127.0.0.1:18433/health") return { body: "{}", status: 200 };
-      if (url.endsWith("/v1/secret/data/apps/pinar/production/database")) {
-        return { body: JSON.stringify({ data: { data: { DATABASE_URL: "u" } } }), status: 200 };
-      }
-      return { status: 404 };
-    };
-    const config: ProductionConfig = {
-      ...validConfig(),
-      kubeconfig: "/etc/rancher/k3s/k3s.yaml",
-    };
-    const session = await open(config, runner, fetcher, { sqld: true });
-    const sqldTunnel = runner.started[1]!.spec;
-    const program = sqldTunnel.args[sqldTunnel.args.length - 1]!;
-    // A TTY on the node, so sshd signals kubectl when the connection ends. The
-    // Bao tunnel, which runs no remote program, stays without one.
-    assert.deepEqual(sqldTunnel.args.slice(0, 5), ["-tt", ...SSH_OPTS_PREFIX.slice(1)]);
-    assert.deepEqual(runner.started[0]!.spec.args.slice(0, 5), [...SSH_OPTS_PREFIX]);
-    assert.equal(sqldTunnel.args[5], "-o");
-    assert.equal(sqldTunnel.args[6], "ExitOnForwardFailure=yes");
-    assert.equal(sqldTunnel.args[7], "-L");
-    assert.equal(sqldTunnel.args[8], "127.0.0.1:18433:127.0.0.1:18433");
-    assert.equal(sqldTunnel.args[9], "prod-node.example");
-    assert.ok(program.startsWith("export KUBECONFIG='/etc/rancher/k3s/k3s.yaml'; "), program);
-    assert.ok(
-      program.includes(
-        "exec kubectl -n 'edger' port-forward --address 127.0.0.1 svc/'pinar-prd' 18433:8080",
-      ),
-      program,
-    );
-    assert.equal(session.sqld?.url, "http://pinar-prd.localhost:18433");
-    await session.close();
-    // Reverse order: the sqld child (started last) is stopped first.
-    assert.ok(runner.started[1]!.stopped);
-    assert.ok(runner.started[0]!.stopped);
-  });
 
-  test("sqld: distinct nodes route the forward, Bao tunnel and token pipe independently", async () => {
-    // Mutation captured: sqld forward uses nodeHost; token pipe uses sqldNodeHost.
-    const runner = new FakeRunner();
-    const fetcher = new FakeFetch();
-    fetcher.respond = (url: string): FetchResponse => {
-      if (url === HEALTH || url === "http://127.0.0.1:18433/health") {
-        return { body: "{}", status: 200 };
-      }
-      return { status: 404 };
-    };
-    const config = { ...validConfig(), nodeHost: "bao-node.example", sqldNodeHost: "sqld-node.example" };
-    const session = await open(config, runner, fetcher, { sqld: true });
-    try {
-      assert.equal(runner.started[1]!.spec.args.at(-2), "sqld-node.example");
-      assert.equal(runner.started[0]!.spec.args.at(-1), "bao-node.example");
-      const tokenPipe = runner.specs.find((spec) => spec.args.at(-1)?.includes("cat --"));
-      assert.ok(tokenPipe, "the token program must run through an owned SSH pipe");
-      assert.equal(tokenPipe.command, "ssh");
-      assert.equal(tokenPipe.args.at(-2), "bao-node.example");
-    } finally {
-      await session.close();
-    }
-  });
 
-  test("sqld without a kubeconfig: no export, same exec program", async () => {
-    const runner = new FakeRunner();
-    const fetcher = new FakeFetch();
-    fetcher.respond = (url: string): FetchResponse => {
-      if (url === HEALTH) return { body: "{}", status: 200 };
-      if (url === "http://127.0.0.1:18433/health") return { body: "{}", status: 200 };
-      return { status: 404 };
-    };
-    const session = await open(validConfig(), runner, fetcher, { sqld: true });
-    await session.close();
-    const program =
-      runner.started[1]!.spec.args[runner.started[1]!.spec.args.length - 1]!;
-    assert.ok(!program.includes("KUBECONFIG"), program);
-    assert.ok(
-      program.startsWith(
-        "exec kubectl -n 'edger' port-forward --address 127.0.0.1 svc/'pinar-prd' 18433:8080",
-      ),
-      program,
-    );
-  });
 
   test("https bao: no tunnel child, direct readiness and direct kv origin", async () => {
     const runner = new FakeRunner();
@@ -1443,35 +978,26 @@ describe("openProductionSession", () => {
     assert.ok(runner.started[0]!.stopped, "cleanup still stops the owned handle");
   });
 
-  test("tunnel exits after a valid session: KV and SQL requests reject before the backing fetch", async () => {
+  test("tunnel exits after a valid session: KV requests reject before the backing fetch", async () => {
     const runner = new FakeRunner();
     const fetcher = new FakeFetch();
     fetcher.respond = (url: string): FetchResponse => {
       if (url === HEALTH) return { body: "{}", status: 200 };
-      if (url === "http://127.0.0.1:18433/health") return { body: "{}", status: 200 };
       if (url === "http://127.0.0.1:18200/v1/secret/data/apps/pinar/production/database") {
         return { body: JSON.stringify({ data: { data: { DATABASE_URL: "u" } } }), status: 200 };
       }
       return { status: 404 };
     };
-    const session = await open(validConfig(), runner, fetcher, { sqld: true });
+    const session = await open(validConfig(), runner, fetcher);
     const values = await session.kv("database");
     assert.equal(values["DATABASE_URL"], "u", "the session works while the forward is alive");
-    // Both owned forwards die (any required forward is enough to fail closed).
+    // The owned forward dies: enough to fail closed.
     runner.started[0]!.settle({ code: 0, stderr: "", stdout: "" });
-    runner.started[1]!.settle({ code: 1, stderr: "", stdout: "" });
     // A real request arrives in a later task, after the watches have
     // settled on the result's microtask; settle the queue first.
     await new Promise((resolve) => setTimeout(resolve, 1));
     const before = fetcher.calls.length;
     await assert.rejects(session.kv("database"), /owned forward terminated/);
-    // The SQL adapter is guarded after a later tunnel exit, not only at setup.
-    await assert.rejects(
-      session.sqld!.fetcher(
-        new Request("http://pinar-prd.localhost:18433/v2/pipeline", { body: "x", method: "POST" }),
-      ),
-      PrdError,
-    );
     assert.equal(fetcher.calls.length, before, "no backing fetch after a required forward is terminal");
     await session.close();
   });

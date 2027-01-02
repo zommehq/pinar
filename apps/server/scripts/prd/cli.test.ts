@@ -97,6 +97,13 @@ describe("parsePrdArgs", () => {
     }
   });
 
+  test("migrate is refused with a usage error saying EdgeR applies migrations", async () => {
+    const { code, errors } = await run(["migrate", "--version", "1.2.3", "--checkout", "/x"], unusedEffects());
+    assert.equal(code, 2);
+    assert.match(errors.join("\n"), /migrate is no longer a command/);
+    assert.match(errors.join("\n"), /migrations\/ on the first start/);
+  });
+
   test("an unknown or missing command is refused without echoing argv", () => {
     const cases: string[][] = [["deploy"], [""], ["smoke", "extra"], ["-z"]];
     for (const argv of cases) {
@@ -121,7 +128,6 @@ describe("parsePrdArgs", () => {
       ["smoke", "--bogus"],
       ["smoke", "-x"],
       ["install", "--version", "1.2.3", "--checkout", "/x", "--bogus"],
-      ["promote", "--version", "1.2.3", "--migrate", "yes"],
     ];
     for (const argv of cases) {
       let message = "";
@@ -141,7 +147,7 @@ describe("parsePrdArgs", () => {
 
   test("duplicated options are refused without echoing the option", () => {
     const cases: string[][] = [
-      ["smoke", "--version", "1.2.3", "--version", "1.2.4"],
+      ["smoke", "--expect", "1.2.3", "--expect", "1.2.4"],
       ["smoke", "--dry-run", "--dry-run"],
       ["install", "--version", "1.2.3", "--checkout", "/a", "--checkout", "/b"],
     ];
@@ -165,7 +171,7 @@ describe("parsePrdArgs", () => {
 
   test("empty, missing, option-shaped or control values are refused without echoing", () => {
     const missing: string[][] = [
-      ["smoke", "--version"],
+      ["smoke", "--expect"],
       ["install", "--version", "--dry-run"],
       ["install", "--version", "1.2.3", "--checkout", "--version"],
     ];
@@ -180,7 +186,7 @@ describe("parsePrdArgs", () => {
         JSON.stringify(argv),
       );
     }
-    const empty: string[][] = [["smoke", "--version", ""], ["install", "--version", "1.2.3", "--checkout", ""]];
+    const empty: string[][] = [["smoke", "--expect", ""], ["install", "--version", "1.2.3", "--checkout", ""]];
     for (const argv of empty) {
       assert.throws(
         () => parse(argv),
@@ -194,7 +200,7 @@ describe("parsePrdArgs", () => {
     }
     let message = "";
     assert.throws(
-      () => parse(["smoke", "--version", "a\u0000b"]),
+      () => parse(["smoke", "--expect", "a\u0000b"]),
       (error: unknown) => {
         assert.ok(error instanceof PrdError);
         message = (error as PrdError).message;
@@ -208,8 +214,8 @@ describe("parsePrdArgs", () => {
   test("short or unknown flags are refused in the value position without echoing", () => {
     const cases: string[][] = [
       ["install", "--version", "1.2.3", "--checkout", "-x", "--dry-run"],
-      ["smoke", "--version", "-q"],
-      ["migrate", "--version", "1.2.3", "--checkout", "/x", "--migrations-dir", "-m", "--dry-run"],
+      ["smoke", "--expect", "-q"],
+      ["smoke", "--expect", "-m", "--dry-run"],
     ];
     for (const argv of cases) {
       let message = "";
@@ -234,11 +240,13 @@ describe("parsePrdArgs", () => {
     const cases: string[][] = [
       ["smoke", "--no-build"],
       ["smoke", "--checkout", "/x"],
-      ["smoke", "--migrations-dir", "/m"],
+      ["promote", "--version", "1.2.3", "--no-build"],
       ["smoke", "--wsl-checkout", "/w"],
       ["promote", "--checkout", "/x"],
-      ["migrate", "--version", "1.2.3", "--wsl-checkout", "/w", "--checkout", "/x"],
-      ["migrate", "--version", "1.2.3", "--checkout", "/x", "--no-build"],
+      ["smoke", "--version", "1.2.3"],
+      ["smoke", "--staging-checked"],
+      ["promote", "--version", "1.2.3", "--expect", "1.2.3"],
+      ["install", "--version", "1.2.3", "--checkout", "/x", "--expect", "1.2.3"],
       ["install", "--version", "1.2.3", "--checkout", "/x", "--wsl-checkout", "/w"],
     ];
     for (const argv of cases) {
@@ -259,7 +267,7 @@ describe("parsePrdArgs", () => {
       assert.match((error as PrdError).message, /--version is required/);
       return true;
     });
-    assert.throws(() => parse(["migrate"]), (error: unknown) => {
+    assert.throws(() => parse(["promote", "--staging-checked"]), (error: unknown) => {
       assert.match((error as PrdError).message, /--version is required/);
       return true;
     });
@@ -267,10 +275,13 @@ describe("parsePrdArgs", () => {
       assert.match((error as PrdError).message, /--checkout is required/);
       return true;
     });
-    assert.throws(() => parse(["migrate", "--version", "1.2.3"]), (error: unknown) => {
-      assert.match((error as PrdError).message, /--checkout is required/);
+    assert.throws(() => parse(["promote", "--version", "1.2.3", "--env", "production"]), (error: unknown) => {
+      assert.match((error as PrdError).message, /--staging-checked is required/);
       return true;
     });
+    const stagingPromote = parse(["promote", "--version", "1.2.3", "--env", "staging"]) as PrdArgs;
+    assert.equal(stagingPromote.env, "staging");
+    assert.equal(stagingPromote.stagingChecked, false);
     assert.throws(
       () => parse(["install", "--version", "1.2.3", "--checkout", "/x"], "win32"),
       (error: unknown) => {
@@ -295,7 +306,7 @@ describe("parsePrdArgs", () => {
       },
     );
     const ok = parse(["install", "--version", "1.2.3", "--checkout", "/x", "--wsl-checkout", "/mnt/d/repo"], "win32");
-    assert.deepEqual(ok, { command: "install", version: "1.2.3", checkout: "/x", wslCheckout: "/mnt/d/repo", dryRun: false, noBuild: false, cronGuard: false });
+    assert.deepEqual(ok, { command: "install", env: "production", version: "1.2.3", checkout: "/x", wslCheckout: "/mnt/d/repo", dryRun: false, noBuild: false, cronGuard: false, stagingChecked: false });
   });
 
   test("boolean options land on the right fields", () => {
@@ -314,20 +325,26 @@ describe("parsePrdArgs", () => {
     const smoke = parse(["smoke", "--cron-guard", "--dry-run"]) as PrdArgs;
     assert.equal(smoke.cronGuard, true);
     assert.equal(smoke.dryRun, true);
+    const promote = parse(["promote", "--version", "1.2.3", "--env", "production", "--staging-checked"]) as PrdArgs;
+    assert.equal(promote.env, "production");
+    assert.equal(promote.stagingChecked, true);
+    const expected = parse(["smoke", "--expect", "1.2.3", "--env", "staging"]) as PrdArgs;
+    assert.equal(expected.expect, "1.2.3");
+    assert.equal(expected.env, "staging");
   });
 
   test("the version is validated as a semver at parse time", () => {
-    assert.equal((parse(["smoke", "--version", "1.2.3-rc.1"]) as PrdArgs).version, "1.2.3-rc.1");
-    assert.equal((parse(["smoke", "--version", "1.2.3+build.7"]) as PrdArgs).version, "1.2.3+build.7");
+    assert.equal((parse(["smoke", "--expect", "1.2.3-rc.1"]) as PrdArgs).expect, "1.2.3-rc.1");
+    assert.equal((parse(["smoke", "--expect", "1.2.3+build.7"]) as PrdArgs).expect, "1.2.3+build.7");
     // "-1.2.3" is refused earlier by the option-shaped value guard (a dash-led
     // value is a flag, never a semver); the remaining shapes are semver-only.
     for (const bad of ["1.2", "1.2.3.4", "a.b.c", "01.2.3", "1.2.x", "v1.2.3", "1.2.3-rc.", "1.2.3+"]) {
       assert.throws(
-        () => parse(["smoke", "--version", bad]),
+        () => parse(["smoke", "--expect", bad]),
         (error: unknown) => {
           assert.ok(error instanceof PrdError);
           assert.equal(error.exitCode, 2);
-          assert.match((error as PrdError).message, /--version must be a semver/);
+          assert.match((error as PrdError).message, /--expect must be a semver/);
           assert.ok(!((error as PrdError).message as string).includes(bad), "no echo of the version");
           return true;
         },
@@ -345,7 +362,8 @@ describe("parsePrdArgs", () => {
     assert.equal(args.version, "1.2.3");
     assert.equal(args.checkout, "/opt/pinar prod/ç");
     assert.equal(args.wslCheckout, "/mnt/d/re po/ço");
-    assert.equal(args.migrationsDir, undefined);
+    assert.equal(args.env, "production");
+    assert.equal(args.stagingChecked, false);
     assert.equal(args.dryRun, true);
     assert.equal(args.noBuild, true);
     assert.equal(args.cronGuard, false);
@@ -362,11 +380,12 @@ describe("runPrd offline boundary", () => {
       "install",
       "smoke",
       "promote",
-      "migrate",
+      "--env",
+      "--expect",
       "--version",
       "--checkout",
       "--wsl-checkout",
-      "--migrations-dir",
+      "--staging-checked",
       "--no-build",
       "--dry-run",
       "--cron-guard",
@@ -412,7 +431,7 @@ describe("runPrd offline boundary", () => {
       ["smoke", "--bogus"],
       ["promote"],
       ["install", "--version", "1.2.3"],
-      ["smoke", "--version", "nope"],
+      ["smoke", "--expect", "nope"],
       ["smoke", "--version", "1.2.3", "--no-build"],
     ];
     for (const argv of cases) {
@@ -484,7 +503,7 @@ describe("runPrd real wiring and failure surface", () => {
 
   test("a dry-run never touches the config or any injected hook", async () => {
     const opened: boolean[] = [];
-    const { code, logs } = await run(["migrate", "--version", "1.2.3", "--checkout", "/x", "--dry-run"], {
+    const { code, logs } = await run(["smoke", "--expect", "1.2.3", "--dry-run"], {
       openSession: async () => {
         opened.push(true);
         throw new PrdError("session must not be opened on a dry-run");
@@ -492,7 +511,7 @@ describe("runPrd real wiring and failure surface", () => {
     });
     assert.equal(code, 0);
     assert.deepEqual(opened, []);
-    assert.ok(logs.join("\n").includes("dry-run migrate 1.2.3"));
+    assert.ok(logs.join("\n").includes("dry-run smoke 1.2.3"));
   });
 });
 
@@ -526,20 +545,20 @@ describe("cli subprocess (bounded; help, dry-run and invalid arguments only)", (
   test("--help exits 0 and prints the usage without a production env", async () => {
     const { code, stdout, stderr } = await spawnCli(["--help"]);
     assert.equal(code, 0);
-    for (const word of ["install", "smoke", "promote", "migrate", "--version", "--dry-run"]) {
+    for (const word of ["install", "smoke", "promote", "--env", "--expect", "--version", "--dry-run"]) {
       assert.ok(stdout.includes(word), `usage mentions ${word}`);
     }
     assert.ok(!/^\s+at /m.test(stderr), "no stack trace on the happy path");
   });
 
   test("a valid dry-run exits 0 without a production env", async () => {
-    const { code, stdout } = await spawnCli(["smoke", "--version", "1.2.3", "--dry-run"]);
+    const { code, stdout } = await spawnCli(["smoke", "--expect", "1.2.3", "--dry-run"]);
     assert.equal(code, 0);
     assert.ok(stdout.includes("dry-run smoke 1.2.3"));
   });
 
   test("an invalid argument exits 2 with a controlled message only", async () => {
-    for (const argv of [["deploy"], ["smoke", "--version", "nope"]]) {
+    for (const argv of [["deploy"], ["smoke", "--expect", "nope"]]) {
       const { code, stderr } = await spawnCli(argv);
       assert.equal(code, 2, JSON.stringify(argv));
       assert.ok(!/^\s+at /m.test(stderr), "no stack trace");
@@ -631,14 +650,9 @@ describe("entry signal dispatch (SIGHUP regression)", () => {
     const session: ProductionSession = {
       config: {
         nodeHost: "127.0.0.1",
-        sqldNodeHost: "sqld-node.example",
         baoAddress: "127.0.0.1",
         tokenFile: "/tmp/prd-sighup-test-token",
         baoPort: 8200,
-        sqldPort: 15433,
-        sqldNamespace: "ns",
-        sqldService: "sqld",
-        sqldHost: "127.0.0.1",
       },
       kv: async () => ({ EDGER_API_KEY: "test-key", EDGER_URL: "https://pinar.dev" }),
       redact: (text: string) => text,

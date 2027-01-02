@@ -59,8 +59,6 @@ const PORT_MAX = 65535;
 /** The local Pinar product band; tunnel ports must stay out of it. */
 const FORBIDDEN_PORT_MIN = 17373;
 const FORBIDDEN_PORT_MAX = 17384;
-/** The service port of the sqld workload, as in the copied reference forward. */
-const SQLD_SERVICE_PORT = 8080;
 
 /**
  * Every owned SSH spec carries these: no agent forwarding (the local agent's
@@ -70,20 +68,9 @@ const SQLD_SERVICE_PORT = 8080;
 const SSH_BASE_OPTS = ["-o", "ForwardAgent=no", "-o", "BatchMode=yes"] as const;
 /** The default: no TTY on the node either. */
 const SSH_OPTS = ["-T", ...SSH_BASE_OPTS] as const;
-/**
- * For the sqld forward only. sshd signals a remote program when the connection
- * ends only if the program holds a TTY: without one, kubectl outlives the
- * session as an orphan and keeps the node's port, which fails the next session.
- * The TTY is on the node. The local child still has pipes, and BatchMode still
- * refuses ssh's own prompts. No secret reaches the TTY: the database token
- * crosses only the TCP traffic forwarded over this connection.
- */
-const SSH_FORWARD_OPTS = ["-tt", ...SSH_BASE_OPTS] as const;
 
 const SSH_USER = /^[A-Za-z0-9._-]{1,64}$/;
 const HOST_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
-const K8S_LABEL = /^[a-z0-9](?:-?[a-z0-9]){0,61}$/;
-const SQLD_HOSTNAME = /^[a-z0-9](?:-?[a-z0-9])*(?:\.[a-z0-9](?:-?[a-z0-9])*)*\.localhost$/;
 const POSIX_PATH = /^\/[A-Za-z0-9._/-]+$/;
 /** Control characters (C0 + DEL + C1); a space is legal in a distro name. */
 const WSL_DISTRO_CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
@@ -96,7 +83,11 @@ function validWslDistro(distro: string): boolean {
   return distro.trim() !== "" && !distro.startsWith("-") && !WSL_DISTRO_CONTROL.test(distro);
 }
 /** KV reads are limited to the declared production groups plus the EdgeR group. */
-const KV_GROUPS: ReadonlySet<string> = new Set<string>([...ENV_GROUPS, "edger"]);
+const KV_GROUPS: ReadonlySet<string> = new Set<string>([
+  ...ENV_GROUPS,
+  "edger-workerd",
+  "edger-workerd-stg",
+]);
 
 function validPort(port: number): boolean {
   return (
@@ -188,25 +179,6 @@ function parsePort(name: string, value: string | undefined, dflt: number): numbe
   return port;
 }
 
-function assertLabel(name: string, value: string): string {
-  if (typeof value !== "string" || !K8S_LABEL.test(value)) {
-    throw new PrdError(`${name} must be a DNS label`);
-  }
-  return value;
-}
-
-function assertSqldHost(value: string): string {
-  if (typeof value !== "string" || !SQLD_HOSTNAME.test(value)) {
-    throw new PrdError("PINAR_SQLD_HOST must stay a .localhost name");
-  }
-  return value;
-}
-
-/**
- * Reads and validates the production configuration from the environment.
- * Only owner-started operations carry these; every message is controlled
- * text (variable name and expectation, never the value).
- */
 export function readProductionConfig(env: NodeJS.ProcessEnv): ProductionConfig {
   const required = (name: string): string => {
     const value = env[name];
@@ -226,24 +198,14 @@ export function readProductionConfig(env: NodeJS.ProcessEnv): ProductionConfig {
   const nodeHost = assertSshDestination("PINAR_NODE_HOST", required("PINAR_NODE_HOST"));
   const config: ProductionConfig = {
     nodeHost,
-    sqldNodeHost: assertSshDestination("PINAR_SQLD_NODE_HOST", optional("PINAR_SQLD_NODE_HOST") ?? nodeHost),
     baoAddress: baoRaw,
     tokenFile: assertPosixPath("PINAR_BAO_TOKEN_FILE", required("PINAR_BAO_TOKEN_FILE")),
     baoPort: parsePort("PINAR_BAO_FORWARD_PORT", optional("PINAR_BAO_FORWARD_PORT"), 18200),
-    sqldPort: parsePort("PINAR_SQLD_FORWARD_PORT", optional("PINAR_SQLD_FORWARD_PORT"), 18433),
-    sqldNamespace: assertLabel("PINAR_SQLD_NAMESPACE", optional("PINAR_SQLD_NAMESPACE") ?? "edger"),
-    sqldService: assertLabel("PINAR_SQLD_SERVICE", optional("PINAR_SQLD_SERVICE") ?? "pinar-prd"),
-    sqldHost: assertSqldHost(optional("PINAR_SQLD_HOST") ?? "pinar-prd.localhost"),
   };
-  const kubeconfig = optional("PINAR_KUBECONFIG");
-  if (kubeconfig !== undefined) config.kubeconfig = assertPosixPath("PINAR_KUBECONFIG", kubeconfig);
   const wslDistro = optional("PINAR_WSL_DISTRO");
   if (wslDistro !== undefined) {
     if (!validWslDistro(wslDistro)) throw new PrdError("PINAR_WSL_DISTRO must be a plain distro name");
     config.wslDistro = wslDistro;
-  }
-  if (config.baoPort === config.sqldPort) {
-    throw new PrdError("PINAR_BAO_FORWARD_PORT and PINAR_SQLD_FORWARD_PORT must be distinct");
   }
   return config;
 }
@@ -491,88 +453,6 @@ export function redactValues(text: string, secrets: readonly string[]): string {
   return out;
 }
 
-/**
- * Builds the scoped libSQL fetcher. The client keeps the
- * `pinar-prd.localhost:<port>` authority in its URL and Host header; the
- * wire connection goes to `127.0.0.1:<port>` (the owned SSH forward).
- * A `Request` input honors `RequestInit` overrides the same way native
- * `fetch` does, delegated to the native Request constructor: init headers
- * REPLACE the request's headers (never a per-header merge), init signal
- * replaces the request's signal, and without init members the request's
- * own values are preserved. Redirects are forced manual and the session
- * signal is combined with the resulting signal; an already-aborted
- * combined signal rejects before the backing fetcher runs. Any other
- * target authority is refused: the database token must never be forwarded
- * elsewhere.
- */
-export function createSqldFetch(
-  host: string,
-  port: number,
-  fetcher: HttpFetcher,
-  signal?: AbortSignal,
-): { url: string; fetcher: HttpFetcher } {
-  assertSqldHost(host);
-  if (!Number.isInteger(port) || port < PORT_MIN || port > PORT_MAX) {
-    throw new PrdError("sqld port must be a valid port");
-  }
-  const authority = `${host}:${port}`;
-  const loopback = `http://127.0.0.1:${port}`;
-  const wrapped: HttpFetcher = (input: RequestInfo | URL, init?: RequestInit) => {
-    let request: Request;
-    if (typeof input === "string" || input instanceof URL) {
-      request = new Request(input, init);
-    } else if (init === undefined) {
-      request = input;
-    } else {
-      // Native `fetch(request, init)` semantics, delegated to the native
-      // Request constructor: init headers REPLACE the request's headers,
-      // init signal replaces the request's signal; only the undici-required
-      // duplex option is added for stream bodies.
-      const streamBody = (init.body !== undefined ? init.body : input.body) instanceof ReadableStream;
-      request = new Request(input, streamBody ? ({ ...init, duplex: "half" } as RequestInit) : init);
-    }
-    const source = new URL(request.url);
-    if (source.protocol !== "http:" || source.host !== authority) {
-      return Promise.reject(new PrdError("sqld fetch: unexpected target authority"));
-    }
-    // A `//`-leading path is protocol-relative: a relative-URL build would
-    // hand it to that host. Refuse it with the same controlled error and
-    // build the target field by field so the loopback host can never be
-    // replaced by the path.
-    if (source.pathname.startsWith("//")) {
-      return Promise.reject(new PrdError("sqld fetch: unexpected target authority"));
-    }
-    const target = new URL(loopback);
-    target.pathname = source.pathname;
-    target.search = source.search;
-    const headers = new Headers(request.headers);
-    headers.set("host", authority);
-    const body = request.body;
-    const signals: AbortSignal[] = [];
-    if (signal !== undefined) signals.push(signal);
-    if (request.signal !== undefined) signals.push(request.signal);
-    const combined =
-      signals.length === 0
-        ? undefined
-        : signals.length === 1
-          ? signals[0]
-          : AbortSignal.any(signals);
-    if (combined !== undefined && combined.aborted) {
-      return Promise.reject(new PrdError("sqld fetch aborted"));
-    }
-    const forwarded = new Request(target, {
-      body: body === null ? undefined : body,
-      duplex: "half",
-      headers,
-      method: request.method,
-      redirect: "manual",
-      signal: combined,
-    } as RequestInit);
-    return fetcher(forwarded);
-  };
-  return { fetcher: wrapped, url: `http://${authority}` };
-}
-
 /** POSIX single-quote for a value that already passed the shape checks. */
 function shQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
@@ -595,35 +475,12 @@ function tokenProgram(tokenFile: string): string {
   );
 }
 
-/**
- * The constant remote program for the sqld forward: an optional quoted
- * `KUBECONFIG`, then `exec kubectl port-forward` of the configured service.
- */
-function kubectlProgram(config: ProductionConfig): string {
-  const prefix =
-    config.kubeconfig !== undefined ? `export KUBECONFIG=${shQuote(config.kubeconfig)}; ` : "";
-  return (
-    `${prefix}exec kubectl -n ${shQuote(config.sqldNamespace)} ` +
-    `port-forward --address 127.0.0.1 svc/${shQuote(config.sqldService)} ` +
-    `${config.sqldPort}:${SQLD_SERVICE_PORT}`
-  );
-}
-
 /** Re-checks a `ProductionConfig` shape before any effect is opened. */
 function assertConfig(config: ProductionConfig): void {
   assertSshDestination("node host", config.nodeHost);
-  assertSshDestination("sqld node host", config.sqldNodeHost);
   parseBaoOrigin("bao address", config.baoAddress);
   assertPosixPath("token file", config.tokenFile);
   if (!validPort(config.baoPort)) throw new PrdError("bao forward port must be a valid port");
-  if (!validPort(config.sqldPort)) throw new PrdError("sqld forward port must be a valid port");
-  if (config.baoPort === config.sqldPort) {
-    throw new PrdError("bao and sqld forward ports must be distinct");
-  }
-  assertLabel("sqld namespace", config.sqldNamespace);
-  assertLabel("sqld service", config.sqldService);
-  assertSqldHost(config.sqldHost);
-  if (config.kubeconfig !== undefined) assertPosixPath("kubeconfig", config.kubeconfig);
   if (config.wslDistro !== undefined && !validWslDistro(config.wslDistro)) {
     throw new PrdError("wsl distro must be a plain distro name");
   }
@@ -848,7 +705,7 @@ export const defaultCheckPortFree: CheckPortFree = (port) =>
 
 /**
  * Opens the production session: the owned SSH forwards (Bao tunnel for an
- * `http:` origin, and the kubectl port-forward when `sqld` is requested),
+ * `http:` origin),
  * bounded readiness, the token pipe, and a scoped KV reader. A failure at
  * any step stops only the exact children started here, in reverse order.
  *
@@ -893,7 +750,6 @@ export async function openProductionSession(
     // port before the forward dies.
     const localPorts: number[] = [];
     if (origin.scheme === "http") localPorts.push(config.baoPort);
-    if (options.sqld) localPorts.push(config.sqldPort);
     for (const port of localPorts) {
       if (!(await checkPortFree(port))) {
         throw new PrdError("a local forward port is already in use");
@@ -910,24 +766,6 @@ export async function openProductionSession(
           "-L",
           `127.0.0.1:${config.baoPort}:${origin.host}:${origin.port}`,
           config.nodeHost,
-        ],
-        timeoutMs: TUNNEL_TIMEOUT_MS,
-        signal: internalSignal,
-      });
-      void proc.result.catch(() => {});
-      children.push(proc);
-    }
-    if (options.sqld) {
-      const proc = options.runner.start({
-        command: "ssh",
-        args: [
-          ...SSH_FORWARD_OPTS,
-          "-o",
-          "ExitOnForwardFailure=yes",
-          "-L",
-          `127.0.0.1:${config.sqldPort}:127.0.0.1:${config.sqldPort}`,
-          config.sqldNodeHost,
-          kubectlProgram(config),
         ],
         timeoutMs: TUNNEL_TIMEOUT_MS,
         signal: internalSignal,
@@ -969,9 +807,6 @@ export async function openProductionSession(
         ? `http://127.0.0.1:${config.baoPort}`
         : `https://${origin.host}:${origin.port}`;
     await readyOrDie(`${baoBase}/v1/sys/health`);
-    if (options.sqld) {
-      await readyOrDie(`http://127.0.0.1:${config.sqldPort}/health`);
-    }
     let token: string;
     try {
       token = await readToken(config, runnerOptions);
@@ -1026,11 +861,6 @@ export async function openProductionSession(
         return record;
       },
     };
-    if (options.sqld) {
-      // The adapter is guarded for the whole session: a later tunnel exit
-      // (or the caller's abort) rejects before the backing fetch runs.
-      session.sqld = createSqldFetch(config.sqldHost, config.sqldPort, fetcher, internalSignal);
-    }
     return session;
   } catch (error) {
     await closeAll();
