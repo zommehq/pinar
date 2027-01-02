@@ -6,6 +6,7 @@ import {
   type CloudEnv,
 } from "./server/cloud-api";
 import { assistantMarginMonitor } from "./server/assistant/margin-monitor";
+import { withTrustedOriginHeaders } from "./server/edger/origin-auth";
 import { FREQUENT_CRON, runScheduledJobs, type ScheduledJob } from "./server/scheduled-jobs";
 import { workersEnv } from "./server/workers-env";
 import { FREE_CLOUD_RETENTION_DAYS } from "./lib/retention";
@@ -44,9 +45,11 @@ export default {
   // The ExecutionContext reaches the API routes as the request context: an
   // assistant turn registers its answer write and settlement with waitUntil,
   // so they finish after the client leaves (#160).
-  async fetch(request: Request, _env: CloudEnv, context: ExecutionContext) {
+  async fetch(request: Request, source: CloudEnv, context: ExecutionContext) {
     const fetch = await getTanstackFetch();
-    return fetch(request, { context: { waitUntil: (promise) => context.waitUntil(promise) } });
+    // Only an EdgeR installation has the secret: on Cloudflare nothing changes.
+    const trusted = withTrustedOriginHeaders(request, source.CLOUDFLARE_ORIGIN_SECRET?.trim());
+    return fetch(trusted, { context: { waitUntil: (promise) => context.waitUntil(promise) } });
   },
   async scheduled(controller: ScheduledController, source: CloudEnv, context: ExecutionContext) {
     const jobs = controller.cron === FREQUENT_CRON ? frequentJobs : dailyJobs;

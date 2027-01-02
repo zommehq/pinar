@@ -246,6 +246,8 @@ export interface CloudEnv extends FilingThresholdEnv {
   // "true" switches the assistant on; every other value (or absence) is off.
   ASSISTANT_ENABLED?: string;
   AUTH_PEPPER?: string;
+  /** Read only by the entries (edger/origin-auth.ts), never by the API. */
+  CLOUDFLARE_ORIGIN_SECRET?: string;
   CLOUD_TRIAL_ENABLED?: string;
   COMPLIMENTARY_PRO_USER_IDS?: string;
   DB?: D1Database;
