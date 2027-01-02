@@ -13,6 +13,8 @@ const tanstackReactStartServerEntry = fileURLToPath(new URL("./src/tanstack-serv
 const useSyncExternalStoreShim = fileURLToPath(
   new URL("./src/lib/use-sync-external-store-shim.ts", import.meta.url),
 );
+// The package of code mode starts a thread, which workerd does not have.
+const workersSandbox = fileURLToPath(new URL("./src/server/code-mode/workers-sandbox.ts", import.meta.url));
 const cloudStatePath = process.env.PINAR_CLOUD_STATE_PATH || ".wrangler/state/cloud-local";
 const LOCAL_CLOUD_COMPATIBILITY_DATE = "2026-08-06";
 
@@ -48,6 +50,7 @@ export default defineConfig(({ command }) => ({
       },
       { find: /^@tanstack\/react-start\/server-entry$/, replacement: tanstackReactStartServerEntry },
       { find: /^@tanstack\/react-start\/server$/, replacement: tanstackReactStartServer },
+      { find: /^@ai-sdk\/code-mode$/, replacement: workersSandbox },
       { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
     ],
     dedupe: ["react", "react-dom", "@base-ui/react"],
