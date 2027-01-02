@@ -1,11 +1,4 @@
-import {
-  cleanupOldRecords,
-  reconcileBillingEntitlements,
-  refundStaleAiReservations,
-  sendStorageExpiryNotices,
-  type CloudEnv,
-} from "./server/cloud-api";
-import { FREE_CLOUD_RETENTION_DAYS } from "./lib/retention";
+import { createWorkersHandlers } from "./server/workers-entry";
 
 type TanstackFetch = typeof import("./tanstack-server-entry")["default"]["fetch"];
 
@@ -24,20 +17,6 @@ if (import.meta.hot) {
   });
 }
 
-export default {
-  // The ExecutionContext reaches the API routes as the request context: an
-  // assistant turn registers its answer write and settlement with waitUntil,
-  // so they finish after the client leaves (#160).
-  async fetch(request: Request, _env: CloudEnv, context: ExecutionContext) {
-    const fetch = await getTanstackFetch();
-    return fetch(request, { context: { waitUntil: (promise) => context.waitUntil(promise) } });
-  },
-  async scheduled(_controller: ScheduledController, env: CloudEnv, context: ExecutionContext) {
-    context.waitUntil(Promise.all([
-      cleanupOldRecords(env, FREE_CLOUD_RETENTION_DAYS),
-      reconcileBillingEntitlements(env),
-      refundStaleAiReservations(env),
-      sendStorageExpiryNotices(env),
-    ]));
-  },
-};
+export default createWorkersHandlers({
+  tanstackFetch: async (request, options) => (await getTanstackFetch())(request, options),
+});

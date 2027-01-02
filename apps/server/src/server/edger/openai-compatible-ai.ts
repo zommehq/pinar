@@ -83,7 +83,8 @@ export function createOpenAiCompatibleAi(config: OpenAiCompatibleAiConfig): AiRu
       : new Uint8Array(0);
     const blob = new Blob([bytes], { type: contentType });
     const filename = `audio.${audioExtension(contentType)}`;
-    // redirect: "error" so the Bearer key is never taken to another host.
+    // redirect: "manual": a 3xx is a failure below, so the Bearer key is never
+    // taken to another host (workerd refuses redirect: "error").
     // The same signal applies to both requests: a rejection on the first one
     // propagates before the second can start.
     const send = (verbose: boolean): Promise<Response> => {
@@ -100,7 +101,7 @@ export function createOpenAiCompatibleAi(config: OpenAiCompatibleAiConfig): AiRu
         body: form,
         headers: auth,
         method: "POST",
-        redirect: "error",
+        redirect: "manual",
         signal,
       });
     };
@@ -162,12 +163,13 @@ export function createOpenAiCompatibleAi(config: OpenAiCompatibleAiConfig): AiRu
         stream: false,
       };
     }
-    // redirect: "error" so the Bearer key is never taken to another host.
+    // redirect: "manual": a 3xx is a failure below, so the Bearer key is never
+    // taken to another host (workerd refuses redirect: "error").
     const response = await fetchImpl(`${base}/chat/completions`, {
       body: JSON.stringify(body),
       headers: { ...auth, "Content-Type": "application/json" },
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       signal,
     });
     // F4c: the statusCode rides on the error, as in transcribe, so the
